@@ -865,6 +865,298 @@ return {
       }
     }
 
+    // 自动收尾：只读共享 inbox 的 PR 记录与 sweep-log，不起 Python。
+    async function readRawAutoCloseConfig(cwd) {
+      try {
+        const target = await fs.resolve('postmortems/inbox/.groom/autoclose-config.json', { cwd })
+        const doc = JSON.parse(await fs.readText(target))
+        return doc && typeof doc === 'object' ? doc : {}
+      } catch (e) {
+        return {}
+      }
+    }
+
+    async function readAutoCloseState(cwd) {
+      try {
+        const target = await fs.resolve('postmortems/inbox/.groom/autoclose-state.json', { cwd })
+        const st = JSON.parse(await fs.readText(target))
+        return st && typeof st === 'object' ? st : {}
+      } catch (e) {
+        return {}
+      }
+    }
+
+    async function loadAutoCloseConfig(cwd) {
+      const file = await readRawAutoCloseConfig(cwd)
+      const status = await readAutoCloseState(cwd)
+      const fileMinutes = Number(file.intervalMinutes)
+      const fileHours = Number(file.intervalHours)
+      const fileValue = Number.isFinite(fileMinutes) && fileMinutes > 0
+        ? fileMinutes
+        : (Number.isFinite(fileHours) && fileHours > 0 ? fileHours * 60 : NaN)
+      const statusMinutes = Number.isFinite(Number(status.intervalMinutes)) && Number(status.intervalMinutes) > 0
+        ? Number(status.intervalMinutes)
+        : (Number.isFinite(Number(status.intervalHours)) && Number(status.intervalHours) > 0
+          ? Number(status.intervalHours) * 60
+          : NaN)
+      return {
+        enabled: typeof file.enabled === 'boolean'
+          ? file.enabled : status.enabled !== false,
+        intervalMinutes: Math.max(1, Math.min(10080,
+          Number.isFinite(fileValue) ? fileValue
+            : (Number.isFinite(statusMinutes) ? statusMinutes : 1440))),
+      }
+    }
+
+    async function saveAutoCloseConfig(cwd, args, sessionId) {
+      const caps = await writeCaps(sessionId)
+      if (!caps.canWrite) {
+        return { ok: false, error: caps.reasonCode === 'E_PERM'
+          ? '当前会话是只读档，不能保存设置；切到「工作区写」或「完全权限」后重试'
+          : '解析不到主检出，无法确定写根' }
+      }
+      const root = caps.writeRoot || cwd
+      const raw = await readRawAutoCloseConfig(root)
+      // 只改传入的字段：文件里没有的开关保持缺失，插件继续用 profile 配置。
+      if (typeof args.enabled === 'boolean') raw.enabled = args.enabled
+      if (args.resume === true) raw.resume = true
+      if (args.runNow === true) raw.runNow = true
+      if (args.confirmFirstRun === true) raw.confirmFirstRun = true
+      const rawMinutes = Number(args.intervalMinutes)
+      if (Number.isFinite(rawMinutes)) {
+        raw.intervalMinutes = Math.max(1, Math.min(10080, Math.round(rawMinutes)))
+      }
+      const dirTarget = await fs.resolve('postmortems/inbox/.groom', { cwd: root })
+      try {
+        await fs.listDir(dirTarget)
+      } catch (e) {
+        if (typeof fs.mkdir === 'function') await fs.mkdir(dirTarget)
+        else throw new Error('配置目录不存在，先让插件跑一次或手动创建 postmortems/inbox/.groom')
+      }
+      const target = await fs.resolve('postmortems/inbox/.groom/autoclose-config.json', { cwd: root })
+      await fs.writeText(target, JSON.stringify(raw, null, 2) + '\n',
+        undefined, undefined,
+        { mode: 'workspace-write', workspaceRoot: caps.writeRoot })
+      const shown = await loadAutoCloseConfig(root)
+      return { ok: true, ...shown }
+    }
+
+    async function loadAutoClose(cwd) {
+      const LIMIT = 100
+      const out = { ok: true, merged: [], pending: [], noDraft: [], closed: [],
+                    last: null, failures: 0, log: [], counts: {}, manualErrors: [],
+                    lastCleanup: null, cleanupEntries: [] }
+      let doneKeys = new Set()
+      try {
+        const doneTarget = await fs.resolve('postmortems/inbox/.done', { cwd })
+        const entries = (await fs.listDir(doneTarget)) || []
+        doneKeys = new Set(entries.map(entry => String(entry && entry.name || '')).filter(Boolean))
+      } catch (e) { /* 没有 .done：全部算未出队 */ }
+      let draftKeys = new Set()
+      try {
+        const inboxTarget = await fs.resolve('postmortems/inbox', { cwd })
+        const entries = (await fs.listDir(inboxTarget)) || []
+        draftKeys = new Set(entries
+          .map(entry => String(entry && entry.name || ''))
+          .filter(name => name.endsWith('.case.yaml'))
+          .map(name => name.slice(0, -'.case.yaml'.length)))
+      } catch (e) { /* inbox 读不到：按没有本地草稿处理 */ }
+      const mergedItems = []
+      try {
+        const ledgerTarget = await fs.resolve('postmortems/inbox/.groom/pr-state.json', { cwd })
+        const ledger = JSON.parse(await fs.readText(ledgerTarget))
+        const prs = ledger && ledger.prs && typeof ledger.prs === 'object' ? ledger.prs : {}
+        for (const key of Object.keys(prs).sort()) {
+          const entry = prs[key]
+          if (!entry || String(entry.state || '').toLowerCase() !== 'merged') continue
+          mergedItems.push({
+            draft: key,
+            url: String(entry.url || ''),
+            hasBody: !!(entry.body || entry.body_path),
+            hasMerge: !!entry.merge_commit,
+            mergeCommit: String(entry.merge_commit || ''),
+            hasDraft: draftKeys.has(key),
+            inDone: doneKeys.has(key),
+            checkedAt: String(entry.checked_at || ''),
+            mergedAt: String(entry.merged_at || entry.checked_at || ''),
+          })
+        }
+      } catch (e) { /* 记录不存在：按空处理 */ }
+      // 最近的排前面：待本地处理展示的应该是最近合入的，不是字母序。
+      mergedItems.sort((a, b) => {
+        const at = Date.parse(b.mergedAt || b.checkedAt) || 0
+        const bt = Date.parse(a.mergedAt || a.checkedAt) || 0
+        return at - bt || a.draft.localeCompare(b.draft)
+      })
+      const pendingItems = mergedItems.filter(item => !item.inDone && item.hasDraft)
+      const noDraftItems = mergedItems.filter(item => !item.inDone && !item.hasDraft)
+      const closedMerged = mergedItems.filter(item => item.inDone)
+      const merged = mergedItems.slice(0, LIMIT)
+      const pending = pendingItems.slice(0, LIMIT)
+      const noDraft = noDraftItems.slice(0, LIMIT)
+      try {
+        const logTarget = await fs.resolve('postmortems/inbox/.groom/sweep-log.jsonl', { cwd })
+        const lines = (await fs.readText(logTarget)).split(/\r?\n/).filter(Boolean).slice(-20)
+        for (const line of lines) {
+          try { out.log.push(JSON.parse(line)) } catch (e) { /* 坏行跳过 */ }
+        }
+        out.last = out.log.length ? out.log[out.log.length - 1] : null
+        for (let index = out.log.length - 1; index >= 0; index -= 1) {
+          if (out.log[index].ok === false) out.failures += 1
+          else break
+        }
+      } catch (e) { /* 日志不存在：按空处理 */ }
+      const statusByDraft = {}
+      const reasonByDraft = {}
+      for (const entry of out.log) {
+        for (const result of (entry && entry.results) || []) {
+          if (!result) continue
+          // 同一 PR 的多份草稿共享一条结果；旧日志没有 drafts 时回退到 draft。
+          const drafts = Array.isArray(result.drafts) && result.drafts.length
+            ? result.drafts : [result.draft]
+          for (const draft of drafts) {
+            if (!draft) continue
+            statusByDraft[draft] = String(result.status || '')
+            if (result.reason) reasonByDraft[draft] = String(result.reason)
+          }
+        }
+      }
+      let pluginState = null
+      try {
+        const stateTarget = await fs.resolve('postmortems/inbox/.groom/autoclose-state.json', { cwd })
+        const st = JSON.parse(await fs.readText(stateTarget))
+        pluginState = st
+        out.plugin = {
+          enabled: st.enabled !== false,
+          paused: st.paused === true,
+          lastRun: String(st.lastRun || ''),
+          lastOk: st.lastOk === true ? true : (st.lastOk === false ? false : null),
+          lastSummary: String(st.lastSummary || ''),
+          lastFailure: st.lastFailure && typeof st.lastFailure === 'object' ? st.lastFailure : null,
+          failures: Number(st.failures) || 0,
+          nextRun: String(st.nextRun || ''),
+          repo: String(st.repo || ''),
+          repoSource: String(st.repoSource || ''),
+          python: String(st.python || ''),
+          needsRun: st.needsRun === true,
+          firstRunConfirmed: st.firstRunConfirmed === true,
+          firstRunPending: st.firstRunPending === true,
+          preview: st.preview && typeof st.preview === 'object' ? st.preview : null,
+          // 1 分钟不是 0 小时：状态文件里的 intervalHours 只作展示/回退，
+          // 面板优先用 intervalMinutes，避免出现「选 1 分钟、旁边写 24 小时」。
+          intervalMinutes: Number.isFinite(Number(st.intervalMinutes)) && Number(st.intervalMinutes) > 0
+            ? Number(st.intervalMinutes) : 0,
+          intervalHours: Number.isFinite(Number(st.intervalHours)) && Number(st.intervalHours) > 0
+            ? Number(st.intervalHours) : null,
+        }
+      } catch (e) { /* 插件还没运行过：没有状态文件 */ }
+      const failure = pluginState && pluginState.lastFailure
+        && typeof pluginState.lastFailure === 'object' ? pluginState.lastFailure : null
+      for (const item of mergedItems) {
+        item.lastStatus = statusByDraft[item.draft]
+          || (failure && failure.draft === item.draft ? String(failure.status || '') : '')
+        item.lastReason = reasonByDraft[item.draft]
+          || (failure && failure.draft === item.draft ? String(failure.reason || '') : '')
+      }
+      const cleanupByDraft = {}
+      const cleanupEntries = []
+      try {
+        const cleanupTarget = await fs.resolve('postmortems/inbox/.groom/cleanup-log.jsonl', { cwd })
+        const lines = (await fs.readText(cleanupTarget)).split(/\r?\n/).filter(Boolean).slice(-50)
+        for (const line of lines) {
+          try {
+            const entry = JSON.parse(line)
+            const deleted = entry && entry.deleted && Array.isArray(entry.deleted.assessments)
+              ? entry.deleted.assessments : []
+            const snapshots = entry && entry.deleted && Array.isArray(entry.deleted.snapshots)
+              ? entry.deleted.snapshots : []
+            const kept = entry && entry.deleted && Array.isArray(entry.deleted.kept)
+              ? entry.deleted.kept : []
+            const decided = entry && Array.isArray(entry.decisions)
+              ? entry.decisions.map(item => String(item && item.draft || '')) : []
+            const drafts = new Set([...deleted, ...decided].filter(Boolean))
+            const complete = entry && entry.complete === true
+              ? true : (entry && entry.complete === false
+                ? false : (entry && entry.ok === true ? true : false))
+            for (const draft of drafts) {
+              cleanupByDraft[draft] = { complete, at: String(entry && entry.at || '') }
+            }
+            cleanupEntries.push({
+              at: String(entry && entry.at || ''),
+              pr: entry && entry.pr !== undefined ? entry.pr : null,
+              complete,
+              ok: entry && entry.ok === true,
+              deleted: { assessments: deleted, snapshots, kept },
+              kept_reasons: entry && entry.kept_reasons && typeof entry.kept_reasons === 'object'
+                ? entry.kept_reasons : {},
+            })
+          } catch (e) { /* 坏行跳过 */ }
+        }
+      } catch (e) { /* 没有 cleanup-log：清理状态未知 */ }
+      let cleanupPending = 0
+      for (const key of doneKeys) {
+        const record = cleanupByDraft[key]
+        if (record && record.complete === false) cleanupPending += 1
+      }
+      // 已出队按本地 .done 数：记录之外但已进 .done 的草稿也要能看到清理状态。
+      const closed = [...doneKeys].sort().slice(0, LIMIT).map(draft => {
+        const record = cleanupByDraft[draft]
+        return { draft, url: '', cleanupComplete: record ? record.complete !== false : null }
+      })
+      const manualErrors = []
+      try {
+        const closeTarget = await fs.resolve('postmortems/inbox/.groom/close-log.jsonl', { cwd })
+        const lines = (await fs.readText(closeTarget)).split(/\r?\n/).filter(Boolean).slice(-20)
+        for (const line of lines) {
+          try {
+            const entry = JSON.parse(line)
+            if (!entry || String(entry.status || '') === 'closed') continue
+            if (!entry.status && !entry.reason) continue
+            manualErrors.push({
+              draft: String(entry.draft || ''),
+              status: String(entry.status || 'error'),
+              reason: String(entry.reason || ''),
+              at: String(entry.at || ''),
+            })
+          } catch (e) { /* 坏行跳过 */ }
+        }
+      } catch (e) { /* 没有 close-log：没有手动失败 */ }
+      // 状态文件里的 failures 是当前连续失败次数；sweep-log 只覆盖写成了日志的那些轮次。
+      // 有插件状态就以状态为准（缺字段按 0），不要再从日志另一套计数，避免和暂停计数分叉。
+      if (pluginState) {
+        out.failures = Number.isFinite(Number(pluginState.failures))
+          ? Number(pluginState.failures) : 0
+      }
+      // 最近运行以插件状态为准：lastRun 是最后一次尝试，失败发生在写 sweep-log 之前也会覆盖。
+      // 没有插件状态时才退回 sweep-log 的最后一行。
+      if (pluginState && pluginState.lastRun) {
+        out.last = {
+          at: String(pluginState.lastRun),
+          source: 'plugin',
+          ok: pluginState.lastOk === true,
+          results: [],
+          note: null,
+        }
+      }
+      out.merged = merged
+      out.pending = pending
+      out.noDraft = noDraft
+      out.closed = closed
+      out.manualErrors = manualErrors.slice(-5)
+      out.lastCleanup = cleanupEntries.length ? cleanupEntries[cleanupEntries.length - 1] : null
+      out.cleanupEntries = cleanupEntries.slice(-5)
+      out.counts = {
+        merged: mergedItems.length,
+        pending: pendingItems.length,
+        noDraft: noDraftItems.length,
+        closed: doneKeys.size,
+        doneOnly: Math.max(0, doneKeys.size - closedMerged.length),
+        cleanupPending,
+      }
+      out.config = await loadAutoCloseConfig(cwd)
+      return out
+    }
+
     async function loadHealth(cwd) {
       try {
         const th = await readHealthThresholds(cwd)
@@ -1089,10 +1381,9 @@ return {
       if (!m) return false
       return scalarStr(m[k]) !== null
     }
-    // 列表值的两种写法都要吃：块序列（解析器给数组）与行内 flow 序列。行内映射
-    // （`covered: {…, weeks: [2026-W42]}`）里的 `[...]` 经 parseInlineMap 出来是**带方括号的
-    // 字符串**（它不做流式展开），所以这里再展开一次——不展开会得到 `['[2026-W42]']`，
-    // 期号与检出号会带着方括号上屏。
+    // 列表值的两种写法都要吃：块序列（解析器给数组）与行内 flow 序列。行内映射里的
+    // `[...]` 现在由 parseInlineMap 递归展开（与 canvas 同一实现），下面的字符串分支
+    // 保留给旧数据/异常形态——不展开会得到 `['[2026-W42]']`，期号会带着方括号上屏。
     function asList(v) {
       if (Array.isArray(v)) return v.map(x => String(x)).filter(Boolean)
       const s = scalarStr(v)
@@ -1104,12 +1395,15 @@ return {
     }
     // 读侧视图（`knowledge/_index/*.list`）一行的解析。生成器把值里的 `|` 折成 `¦`，所以按
     // ` | ` 切一定切得开；每段再按第一处 `: ` 切成字段——与 `scripts/build_index.py` 的
-    // `parse_read_line` 同一条规则。面板读它拿的是**条目标题与分数**（都是生成物里的值）。
+    // `parse_read_line` 同一条规则。只收这两处共认的字段，未知段与 Python 侧一样丢掉。
+    const LIST_FIELDS = new Set([
+      'id', 'category', 'title', 'symptoms', 'sig', 'tok', 'compat', 'tags', 'score', 'file',
+    ])
     function parseListRow(line) {
       const out = {}
       for (const part of String(line || '').split(' | ')) {
         const m = /^([a-z_]+):\s?([\s\S]*)$/.exec(part)
-        if (m) out[m[1]] = m[2]
+        if (m && LIST_FIELDS.has(m[1])) out[m[1]] = m[2]
       }
       return out.id ? out : null
     }
@@ -1364,13 +1658,43 @@ return {
         })
       }
       const main = await mainCheckoutOf(cwd)
-      const dep = String(main || cwd || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop()
+      // 与 scripts/entry_activity.deployment() 同一套优先级：环境变量 → 用户配置
+      // ~/.config/ascend-sleuth/deployment-id → sleuth.config.yaml → 旧 .local → 目录名。
+      let dep = String(process.env.ASCEND_SLEUTH_DEPLOYMENT || '').trim()
+      if (!dep) {
+        try {
+          const base = String(process.env.ASCEND_SLEUTH_CONFIG_DIR || '').trim()
+            || (process.platform === 'win32'
+              ? String(process.env.APPDATA || '')
+              : String(process.env.XDG_CONFIG_HOME || '')
+                || ((process.env.HOME || process.env.USERPROFILE || '') + '/.config'))
+          if (base) {
+            const id = String(await fs.readText(base.replace(/\\/g, '/').replace(/\/+$/, '') + '/ascend-sleuth/deployment-id')).trim()
+            if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) dep = id
+          }
+        } catch (e) { /* 没配置就继续 */ }
+      }
+      if (!dep) {
+        try {
+          const cfgText = await fs.readText(await fs.resolve('sleuth.config.yaml', { cwd: cwd || main }))
+          const cfg = parseYaml(cfgText) || {}
+          const name = String((cfg.deployment || {}).name || '').trim()
+          if (name) dep = name
+        } catch (e) { /* 没配置就继续 */ }
+      }
+      if (!dep) {
+        try {
+          const id = String(await fs.readText(await fs.resolve('.local/deployment-id', { cwd: main || cwd }))).trim()
+          if (id) dep = id
+        } catch (e) { /* 没生成过就回退目录名 */ }
+      }
+      if (!dep) dep = String(main || cwd || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop()
       let file = (dep && names.indexOf(dep + '.yaml') >= 0) ? (dep + '.yaml') : null
       if (!file && names.length === 1) file = names[0]
       if (!file) {
         return Object.assign(out, {
           ok: false, missingProduct: true, files: names,
-          error: '目录里没有与主检出目录名同名的生成物（期望 ' + (dep || '?') + '.yaml），'
+          error: '目录里没有与当前部署标识同名的生成物（期望 ' + (dep || '?') + '.yaml），'
             + '现有 ' + names.join('、') + '：部署改名或换了机器时，面板不替读者挑一份来显示',
         })
       }
@@ -1489,8 +1813,7 @@ return {
       // 如实说"还有 N 块未渲染"）。
       const INLINE_MAX = 3000
       const asList = (v) => {
-        // 内联写法里 `files: [a, b]` 到这一步还是"带方括号的字符串"（parseInlineMap 不做流式展开），
-        // 先过一遍 yamlScalar 才能得到数组；块写法给的是真数组。
+        // 块写法给真数组；旧内联写法可能还是"带方括号的字符串"，先过 yamlScalar。
         const val = typeof v === 'string' ? yamlScalar(v) : v
         return Array.isArray(val) ? val.map(x => String(x)).filter(Boolean) : [String(val)]
       }
@@ -1517,7 +1840,7 @@ return {
           out.inline = s0.slice(0, INLINE_MAX)
           out.inlineChars = s0.length
         } else {
-          out[key] = (key === 'missing') ? String(inner[key]) : asList(yamlScalar(String(inner[key])))
+          out[key] = (key === 'missing') ? String(inner[key]) : asList(inner[key])
         }
       }
       return Object.keys(out).length ? out : null
@@ -1571,6 +1894,9 @@ return {
           // 排除多少条、被排除的是哪些"。三个字段在 trace 里各写各的，读数不是一个量。
           considered: eventList(t && t.considered_candidates),
           excluded: eventList(t && t.excluded_cases),
+          // 被先验事实否决的候选（run_check.candidate）：不写 excluded_cases 是为了不混进 case 记账，
+          // 这里单独带出，面板/画布才能显示"哪个候选被哪条事实挡住"。
+          candidate: eventStr(t && t.candidate, 80),
           // 同批并发的分组标记（同一个值 = 同时展开的那几个动作）。各步那一块要按它分组。
           parallelGroup: eventStr(t && t.parallel_group, 60),
           refs: eventList(t && (t.ref_ids !== undefined ? t.ref_ids : t.ref_id)),
@@ -1682,6 +2008,14 @@ return {
 
     // ---- timeline YAML 解析 ----
     function parseFlowValue(v) {
+      // parseInlineMap 现在会递归展开嵌套流集合：对象/数组直接按结构走，不能先 String()
+      // （否则嵌套映射会变成 "[object Object]"）。
+      if (v && typeof v === 'object') {
+        if (Array.isArray(v)) return v.map((x) => parseFlowValue(x))
+        const out = {}
+        for (const k of Object.keys(v)) out[k] = parseFlowValue(v[k])
+        return out
+      }
       v = String(v || '').trim()
       if (v === '') return ''
       if (v.startsWith('{')) {
@@ -1793,6 +2127,93 @@ return {
                  integrity: (declared && periods.length === 0) ? 'unparsed' : 'ok' }
       } catch (e) {
         return { ok: false, error: 'timeline.yaml 不可读: ' + String(e && e.message || e) }
+      }
+    }
+
+    // ---- 现场读数（metrics/field.yaml）----
+    // 生成物把条目压成**行内流映射**（`- {id: …, routed_accuracy: {ok: 1, total: 2}}`），
+    // 所以逐行 `parseInlineMap` 就够，不必再写一层缩进状态机。
+    // 与 timeline 分开成两个独立结果：field.yaml 读不到不影响期次、累计读数与判决。
+    function parseFieldView(text) {
+      const out = { asOf: null, reviewWindowDays: 90, stale_days: 14, deployments: [], weeks: [],
+                    entries: [], references: [] }
+      let section = null
+      for (const raw of String(text || '').split(/\r?\n/)) {
+        const line = raw.replace(/\s+#.*$/, '').trimEnd()
+        if (!line) continue
+        const body = line.trimStart()
+        if (body.startsWith('#')) continue
+        const indent = line.length - body.length
+        if (indent === 0) {
+          const m = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(body)
+          if (!m) { section = null; continue }
+          if (m[1] === 'as_of') { out.asOf = parseFlowValue(m[2]); section = null }
+          else if (m[1] === 'review_window_days') {
+            out.reviewWindowDays = Number(parseFlowValue(m[2])) || 90
+            section = null
+          } else if (m[1] === 'stale_days') {
+            out.stale_days = Number(parseFlowValue(m[2])) || 14
+            section = null
+          } else if (['deployments', 'weeks', 'entries', 'references'].indexOf(m[1]) >= 0 && !m[2]) {
+            section = m[1]
+          } else section = null
+          continue
+        }
+        if (!section) continue
+        const m = /^-\s*(\{.*\})\s*$/.exec(body)
+        if (m) out[section].push(parseFlowValue(parseInlineMap(m[1])))
+      }
+      // 声明了条目却一条都没解析出来 = 解析器与结构不符，不等于"没有数据"。
+      const hasItems = /^\s{2}-\s+/m.test(String(text || ''))
+      const parsed = out.deployments.length + out.weeks.length
+        + out.entries.length + out.references.length
+      out.integrity = (hasItems && parsed === 0) ? 'unparsed' : 'ok'
+      return out
+    }
+    // 面板只需要团队合计与覆盖计数；逐部署的 id / owner / 指标不出 host。
+    // 数据最小化放在这一层：客户端、devtools 或后续组件拿到的都只是聚合。
+    function _ageDaysOf(value) {
+      const t = Date.parse(String(value || ''))
+      return isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 86400000)) : null
+    }
+    function sanitizeField(view) {
+      const deps = Array.isArray(view.deployments) ? view.deployments : []
+      const limit = Number(view.stale_days) || 14
+      const within = deps.filter((d) => {
+        const age = _ageDaysOf(d.last_report)
+        return age !== null && age <= limit
+      }).length
+      const stale = deps.filter((d) => {
+        const age = _ageDaysOf(d.last_report)
+        return age !== null && age > limit
+      }).length
+      const weeks = (view.weeks || []).map((w) => {
+        const out = Object.assign({}, w)
+        const n = Array.isArray(out.deployments) ? out.deployments.length : (out.deployment_count || 0)
+        delete out.deployments
+        out.deployment_count = n
+        return out
+      })
+      return {
+        asOf: view.asOf,
+        reviewWindowDays: view.reviewWindowDays,
+        coverage: { registered: deps.length, recent: within, stale: stale, left: 0 },
+        weeks: weeks,
+        entries: view.entries || [],
+        references: view.references || [],
+      }
+    }
+    async function loadField(cwd) {
+      try {
+        const target = await fs.resolve('metrics/field.yaml', { cwd })
+        const text = await fs.readText(target)
+        return Object.assign({ ok: true }, sanitizeField(parseFieldView(text)))
+      } catch (e) {
+        return {
+          ok: false,
+          error: 'field.yaml 不可读: ' + String(e && e.message || e)
+            + '（跑 python3 scripts/build_field.py 重建）',
+        }
       }
     }
 
@@ -1911,6 +2332,12 @@ return {
       const res = await runMetricsHealth(cwd, policy)
       if (!res.ok) return res
       const v = res.verdict
+      // 面板只拿合计与线索；逐人明细留在 CLI 的 --json 里，不出 host。
+      if (v && v.field) {
+        delete v.field.per_deployment
+        delete v.field.local_deployment
+        delete v.field.unregistered
+      }
       try {
         v.drift = { declared: await countIndexEntries(cwd), disk: await countCaseFiles(cwd) }
       } catch (e) {
@@ -2257,13 +2684,30 @@ return {
       }
       return out.replace(/\s+$/, '')
     }
+    function yamlUnescapeDouble(inner) {
+      let out = ''
+      for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i]
+        if (ch !== '\\') { out += ch; continue }
+        const next = inner[i + 1]
+        if (next === undefined) { out += ch; continue }
+        i++
+        if (next === 'n') out += '\n'
+        else if (next === 't') out += '\t'
+        else if (next === 'r') out += '\r'
+        else if (next === '"') out += '"'
+        else if (next === '\\') out += '\\'
+        else if (next === '/') out += '/'
+        else out += '\\' + next   // 未知转义不猜：原样保留
+      }
+      return out
+    }
+
     function yamlUnquote(s) {
       const t = String(s == null ? '' : s).trim()
       if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0]) {
         const inner = t.slice(1, -1)
-        return t[0] === '"'
-          ? inner.replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\')
-          : inner.replace(/''/g, "'")
+        return t[0] === '"' ? yamlUnescapeDouble(inner) : inner.replace(/''/g, "'")
       }
       return t
     }
@@ -2543,21 +2987,39 @@ return {
         let val = ''
         let depth = 0
         if (s[i] === '"' || s[i] === "'") {
-          const q = s[i++]
-          while (i < s.length && s[i] !== q) { val += s[i]; i++ }
+          // 引号内的逗号/花括号不算结构；`\"` 不结束字符串。收完再按 YAML 转义解。
+          const quote = s[i]
+          let inner = ''
           i++
-        } else {
           while (i < s.length) {
             const ch = s[i]
-            if (ch === '[' || ch === '{') depth++
-            else if (ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
-            if (ch === ',' && depth === 0) break
-            val += ch
+            if (quote === '"' && ch === '\\') {
+              inner += ch + (s[i + 1] === undefined ? '' : s[i + 1])
+              i += 2
+              continue
+            }
+            if (ch === quote) { i++; break }
+            inner += ch
             i++
           }
-          val = val.trim()
+          obj[key] = yamlUnquote(quote + inner + quote)
+          if (s[i] === ',') i++
+          continue
         }
-        obj[key] = val
+        while (i < s.length) {
+          const ch = s[i]
+          if (ch === '[' || ch === '{') depth++
+          else if (ch === ']' || ch === '}') depth = Math.max(0, depth - 1)
+          if (ch === ',' && depth === 0) break
+          val += ch
+          i++
+        }
+        // 嵌套的流集合要递归解析：`- {role: user, evidence: {inline: "…", files: […]}}`
+        // 里 evidence 与 files 都是结构，不能留成字符串。
+        const trimmed = val.trim()
+        if (trimmed.startsWith('{')) obj[key] = parseInlineMap(trimmed)
+        else if (trimmed.startsWith('[')) obj[key] = yamlScalar(trimmed)
+        else obj[key] = yamlUnquote(trimmed)
         if (s[i] === ',') i++
       }
       return obj
@@ -2783,7 +3245,8 @@ return {
     // 由 panel_render_check 按调用点核，新增一条就得多改两处契约）。
     //   `periods`       ← metrics/timeline.yaml（期次与趋势）
     //   `entryActivity` ← metrics/entry-activity/<部署>.yaml（条目使用、工具分布、冷条目）
-    // 两条各自成败：timeline 读不到不影响累计读数那一块，反之亦然。
+    //   `field`         ← metrics/field.yaml（各部署上报的现场读数，见 ADR-0013）
+    // 三条各自成败：一条读不到不影响另外两块。
     const metricsDisposer = harness.handle('ascend-metrics-load', async (args) => {
       if (!fs) return needFs()
       const sessionId = args && args.sessionId ? String(args.sessionId) : null
@@ -2791,7 +3254,32 @@ return {
       const repoCwd = await resolveRepoCwd(sessionId)
       const tl = await loadTimeline(repoCwd)
       const ea = await loadEntryActivity(repoCwd, cwd)
-      return Object.assign({}, tl, { entryActivity: ea })
+      const field = await loadField(repoCwd)
+      return Object.assign({}, tl, { entryActivity: ea, field })
+    })
+
+    const autocloseDisposer = harness.handle('ascend-autoclose-state', async (args) => {
+      if (!fs) return needFs()
+      const sessionId = args && args.sessionId ? String(args.sessionId) : null
+      // 读与写用同一个根：主检出，不按会话 cwd（worktree 会指向另一份）。
+      const caps = await writeCaps(sessionId)
+      const cwd = caps.writeRoot || await resolveRepoCwd(sessionId)
+      return loadAutoClose(cwd)
+    })
+
+    const autocloseConfigDisposer = harness.handle('ascend-autoclose-config', async (args) => {
+      if (!fs) return needFs()
+      const sessionId = args && args.sessionId ? String(args.sessionId) : null
+      const caps = await writeCaps(sessionId)
+      const cwd = caps.writeRoot || await resolveRepoCwd(sessionId)
+      if (args && args.action === 'save') {
+        try {
+          return await saveAutoCloseConfig(cwd, args, sessionId)
+        } catch (e) {
+          return { ok: false, error: '写配置失败：' + String(e && e.message || e) }
+        }
+      }
+      return { ok: true, ...(await loadAutoCloseConfig(cwd)) }
     })
 
     // 报告正文（只读）。面板不给"写入报告"的入口——报告归 diagnose 产，见其 report-template。
@@ -2898,7 +3386,7 @@ return {
         body.to = action.replace('close-', '')
         if (kind) body.kind = kind
       }
-      for (const key of ['ending.handed_to', 'ending.duplicate_of']) {
+      for (const key of ['ending.handed_to', 'ending.duplicate_of', 'ending.note']) {
         if (payload[key]) body[key.split('.')[1]] = String(payload[key])
       }
       for (const key of ['summary', 'severity', 'fix_emitted']) {
@@ -2940,6 +3428,8 @@ return {
       if (openDisposer) openDisposer()
       if (sedDisposer) sedDisposer()
       if (metricsDisposer) metricsDisposer()
+      if (autocloseDisposer) autocloseDisposer()
+      if (autocloseConfigDisposer) autocloseConfigDisposer()
       if (reportDisposer) reportDisposer()
       if (healthDisposer) healthDisposer()
       if (processDisposer) processDisposer()

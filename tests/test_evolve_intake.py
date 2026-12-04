@@ -2,10 +2,10 @@
 
 钉住四件事——它们是「任何部署都不丢信号」的全部依据：
 
-1. 分流只由部署角色决定：maintainer / signal-only → 信号台账，off → 不落；
+1. 分流只由部署角色决定：maintainer / signal-only → 信号记录，off → 不落；
 2. 载荷先于分流校验：证据太短、target 指不到、缺出处都拒收（记录层的质量下限）；
 3. 非 maintainer 部署直接调 `ev_proposal.py --new` 会被拒（--force 是逃生口）；
-4. 台账有生命周期：new → triaged / dropped，export 默认不导 dropped。
+4. 记录有生命周期：new → triaged / dropped，export 默认不导 dropped。
 """
 
 import os
@@ -48,8 +48,7 @@ class IntakeTest(unittest.TestCase):
             os.environ["ASCEND_SLEUTH_EVOLUTION"] = self._saved
         self.tmp.cleanup()
 
-    def decl(self, mode):
-        role = {"full": "maintainer", "record-only": "signal-only", "off": "off"}[mode]
+    def decl(self, role):
         (self.root / "sleuth.config.yaml").write_text(
             f'schema: sleuth-config-v1\nevolution:\n  role: {role}\n', encoding="utf-8")
 
@@ -57,14 +56,14 @@ class IntakeTest(unittest.TestCase):
         (self.root / "sleuth.config.yaml").write_text(
             'schema: sleuth-config-v1\nevolution:\n  role: maintainer\n', encoding="utf-8")
         res = EI.record(self.root, **GOOD)
-        self.assertEqual(res["mode"], "record-only")
+        self.assertEqual(res["role"], "maintainer")
         self.assertTrue(str(res["path"]).endswith(".yaml"))
         self.assertNotIn("ideas", str(res["path"]))
 
-    def test_record_only_writes_signal(self):
-        self.decl("record-only")
+    def test_signal_only_writes_signal(self):
+        self.decl("signal-only")
         res = EI.record(self.root, **GOOD)
-        self.assertEqual(res["mode"], "record-only")
+        self.assertEqual(res["role"], "signal-only")
         doc = ES.load(res["path"])
         self.assertEqual(doc["status"], "new")
         self.assertEqual(doc["target_component"], GOOD["target"])
@@ -76,27 +75,27 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(list((self.root / "proposals" / "signals").glob("*.yaml")), [])
 
     def test_short_evidence_rejected(self):
-        self.decl("record-only")
+        self.decl("signal-only")
         with self.assertRaises(ValueError):
             EI.record(self.root, **{**GOOD, "evidence": "太短"})
 
     def test_missing_trajectory_rejected(self):
-        self.decl("record-only")
+        self.decl("signal-only")
         with self.assertRaises(ValueError):
             EI.record(self.root, **{**GOOD, "trajectory": []})
 
     def test_unknown_target_path_rejected(self):
-        self.decl("record-only")
+        self.decl("signal-only")
         with self.assertRaises(ValueError):
             EI.record(self.root, **{**GOOD, "target": "skills/nope/SKILL.md"})
 
     def test_component_name_target_accepted(self):
-        self.decl("record-only")
+        self.decl("signal-only")
         res = EI.record(self.root, **{**GOOD, "target": "triage:vllm-ascend-startup"})
         self.assertTrue(res["path"].exists())
 
     def test_cli_contract_error_exit_2(self):
-        self.decl("record-only")
+        self.decl("signal-only")
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
             rc = EI.main(["--root", str(self.root), "record", "--signal", "T10",
                           "--target", "skills/nope/SKILL.md",
@@ -146,6 +145,13 @@ class GateAndLifecycleTest(unittest.TestCase):
     def test_mark_unknown_key_raises(self):
         with self.assertRaises(ValueError):
             ES.mark(self.root, "nope", "dropped")
+
+    def test_bare_target_typo_warns(self):
+        (self.root / "skills").mkdir(exist_ok=True)
+        self.assertEqual(EI.soft_warnings(self.root, [], "skills"), [])
+        warns = EI.soft_warnings(self.root, [], "no-such-component-xyz")
+        self.assertEqual(len(warns), 1)
+        self.assertIn("裸名", warns[0])
 
 
 if __name__ == "__main__":

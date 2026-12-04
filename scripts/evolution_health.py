@@ -11,8 +11,9 @@
 # 三态退出码（与 metrics_health.py / ev_measure.py 同形）：
 #   0 = 判据全部被评估过且无越界（本期确实没有阻塞项）
 #   1 = 有判据被违反（按报告的 action 处置）
-#   2 = 有判据**没被评估**（结构性：声明了没实现 / 数据源坏了）→ **结论不可用**
+#   2 = 结构坏了，或只有数据缺口（判据没被评估）→ **结论不可用**
 # 2 与 0 分开的理由照抄 metrics_health 的两个实测教训：判据没触发 ≠ 判据被检查过。
+# 数据缺口与违反分开：有违反时退 1，不因同时缺数据退 2 把违反盖掉；`--usable` 只问结论可不可用。
 # 本脚本**不进 CI**：安静的一周（无新卡、无新收尾）是正常状态，硬门会假红；服务周批与季度自评。
 #
 # 用法：
@@ -29,11 +30,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _gates import duplicate_ids                 # noqa: E402
+from _measure_evidence import card_passes         # noqa: E402
 from _yaml import load_file                      # noqa: E402  （解析后端单一事实源）
 import ev_board_data as EBD                      # noqa: E402
 from ev_measure import (classify as classify_measure, load_cards,  # noqa: E402
                         stale_deps)
 from verify_proposals import measure_enforced    # noqa: E402
+from _cli import main_entry
 
 GATES_REL = Path("proposals") / "gates.yaml"
 
@@ -192,8 +195,15 @@ def collect_dimensions(root: Path):
     runs = EBD.collect_measure_runs(root)
 
     # 预测口径：可复现 / 自称不可度量 / 强制卡缺 measure / 存量豁免
+    cards = load_cards(root)
+    # 「已测过」有两个来源：本机运行日志（同一克隆共享、gitignored）与卡内证据
+    # （tracked、随 PR 走）。两者取并集——只读日志会把 fresh clone 里带 PASS 证据的卡
+    # 报成「从未执行」（实测：临时仓一张 PASS 卡 + 无日志 → runnable_never_measured=1）。
+    measured = set(runs.get("cards") or [])
+    evidence_ids = {cid for cid, doc, _p in cards if card_passes(doc)}
+    measured |= evidence_ids
     runnable, declared, missing_enforced, legacy, stale = [], [], [], [], []
-    for cid, doc, _p in load_cards(root):
+    for cid, doc, _p in cards:
         kind, _m = classify_measure(doc)
         if kind == "runnable":
             # 判据点到已蒸发的仓库文件（traces 里的报告、/tmp 状态件…）→ 单独一档：
@@ -208,13 +218,13 @@ def collect_dimensions(root: Path):
             missing_enforced.append(cid)
         else:
             legacy.append(cid)
-    measured = [c for c in (runs.get("cards") or [])]
 
     dims = {
         "negative_terminal": stats["negative_terminal"],
         "terminal_cards": stats["terminal_count"],
         "backlog_count": stats["backlog_count"],
         "runnable_never_measured": len([c for c in runnable if c not in measured]),
+        "measure_evidence_cards": len(evidence_ids),
         "external_verification_stall": _external_stall(ideas)["stall"],
         "external_newest": _external_stall(ideas)["newest"] or "从未",
         "external_ground_truth_ratio": stats["external_ratio"],
@@ -302,6 +312,7 @@ def _rule_any_gt_0(value) -> bool:
 def evaluate(root: Path):
     findings = []
     broken = []
+    unknown = []
     errors = []
 
     gates_path = root / GATES_REL
@@ -378,7 +389,7 @@ def evaluate(root: Path):
             continue
         val = dims.get(dim_name)
         if val is None:
-            broken.append(f"判据 {gid}（{dim_name}）的数据源缺失，本期未被评估")
+            unknown.append(f"判据 {gid}（{dim_name}）的数据源缺失，本期无法评估")
             continue
         row["evaluated"] = True
         sample = g.get("min_sample")
@@ -428,7 +439,7 @@ def evaluate(root: Path):
             broken.append(f"可解读性规则 {metric} 的 rule={rule!r} 没有实现")
             continue
         if src not in dims:
-            broken.append(f"可解读性规则 {metric} 的来源 {src} 缺席（无法判断读数能不能信）")
+            unknown.append(f"可解读性规则 {metric} 的来源 {src} 缺席（无法判断读数能不能信）")
             readability[metric] = {"readable": None, "why": f"来源 {src} 缺席",
                                    "label": r.get("label") or metric, "label_readable": "不可判定"}
             continue
@@ -448,8 +459,20 @@ def evaluate(root: Path):
         }
 
     fails = [f for f in findings if f["level"] == "fail"]
-    exit_code = 2 if (broken or errors) else (1 if fails else 0)
-    verdict = "broken" if (broken or errors) else ("violations" if fails else "clean")
+    # 三类结论分开：结构坏了（2）、有可动作的违反（1）、只有数据缺口（2，结论不可用）。
+    # 数据缺口不再盖住违反：之前 broken 与 fails 同时存在时只退 2，读者看不到那几条真违反。
+    if errors:
+        exit_code = 2
+        verdict = "broken"
+    elif fails:
+        exit_code = 1
+        verdict = "violations"
+    elif unknown:
+        exit_code = 2
+        verdict = "incomplete"
+    else:
+        exit_code = 0
+        verdict = "clean"
 
     coverage = {
         "gates_total": len(gate_rows),
@@ -465,7 +488,7 @@ def evaluate(root: Path):
     for f in fails:
         if f["id"] == "measure_never_run":
             commands.append({"label": "复核一张卡的预测", "why": f["title"],
-                             "command": "python3 scripts/ev_measure.py <卡号> --run"})
+                             "command": "python3 scripts/ev_measure.py <卡号> --run --record"})
         elif f["id"] == "backlog_over":
             commands.append({"label": "盘点预测可复现性", "why": f["title"],
                              "command": "python3 scripts/ev_measure.py --audit"})
@@ -483,6 +506,7 @@ def evaluate(root: Path):
         "coverage": coverage,
         "candidate_commands": commands,
         "broken": broken,
+        "unknown": unknown,
         "errors": errors,
         "exit_code": exit_code,
         "check_verdict": verdict,
@@ -542,13 +566,17 @@ def render(p: dict) -> str:
                f"可解读性规则 {cov['readability_evaluated']}/{cov['readability_total']} 条已评估")
     for b in p["broken"]:
         out.append(f"  ✗ {b}")
+    for u in p.get("unknown") or []:
+        out.append(f"  ? {u}")
     for e in p["errors"]:
         out.append(f"  ✗ {e}")
     out.append("")
     for c in p["candidate_commands"]:
         out.append(f"  可跑：{c['command']}   （{c['why']}）")
     out.append(f"结论：{p['check_verdict']}（{p['fail_count']} 项要处理）")
-    out.append("  退出码：0 判据全部评过且无越界 · 1 有判据被违反 · 2 有判据未被评估（结论不可用）")
+    out.append("  退出码：0 判据全部评过且无越界 · 1 有判据被违反 · 2 结构坏了或只有数据缺口（结论不可用）")
+    if p.get("unknown"):
+        out.append("  数据缺口不等于违反：记 unknown，补数据源后再判；下游可用 --usable 只问结论是否可用。")
     return "\n".join(out)
 
 
@@ -571,11 +599,10 @@ def main() -> int:
     # measure、周批的前置检查）常只需要"这份结论能不能用"：有违反是数据的事实，不是判据层
     # 失效。把两种问法都做成显式开关，比让调用方去 parse 退出码更不容易出错。
     if args.usable:
-        return 2 if payload["check_verdict"] == "broken" else 0
+        # 只有数据缺口的 incomplete 也是“结论不可用”，不能按可用放行。
+        return 2 if payload["check_verdict"] in ("broken", "incomplete") else 0
     return payload["exit_code"] if args.check else 0
 
 
 if __name__ == "__main__":
-    from _stdio import pin_utf8_stdio
-    pin_utf8_stdio()
-    sys.exit(main())
+    raise SystemExit(main_entry(main))

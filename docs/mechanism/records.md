@@ -1,29 +1,29 @@
 # 记录与数据契约
 
-记录分四类：signal、RSI 实验（样本 / 执行 / 结论）、高风险 EV 授权、版本坐标。普通确定性修复与内容改动不强制四件套；只有行为质量实验需要完整 RSI 记录。
+记录分四类：signal、受控实验（样本 / 执行 / 结论）、高风险 EV 授权、版本坐标。普通确定性修复与内容改动不强制四件套；只有行为质量实验需要完整实验记录。
 
-读者是要改字段或 schema、写记录、查某条数据进不进 git 的人。前置是 [rsi-mechanism.md](rsi-mechanism.md)（机制入口）与 [evaluation.md](evaluation.md)（样本怎么选、结论怎么判）。只跑流程、不碰数据的人不必读本文。
+读者是要改字段或 schema、写记录、查某条数据进不进 git 的人。前置是 [evolution-mechanism.md](evolution-mechanism.md)（机制入口）与 [evaluation.md](evaluation.md)（样本怎么选、结论怎么判）。只跑流程、不碰数据的人不必读本文。
 
-范围：signal、RSI 实验、高风险 EV 授权、接口、存储归属、版本坐标、代码入口。不含评估集与判定的规则（[evaluation.md](evaluation.md)）、运行节奏（[operations.md](operations.md)）、诊断侧字段（[diagnosis-observability.md](diagnosis-observability.md)）。
+范围：signal、受控实验、高风险 EV 授权、接口、存储归属、版本坐标、代码入口。不含评估集与判定的规则（[evaluation.md](evaluation.md)）、运行节奏（[operations.md](operations.md)）、诊断侧字段（[diagnosis-observability.md](diagnosis-observability.md)）。
 
 本文不写会过期的数字。卡片张数与状态分布用 `python3 scripts/ev_measure.py --audit` 现算；库内条数用 `python3 scripts/index_counts.py`。
 
 ## 1 解决什么问题
 
-行为质量改动要能事后复核，缺的是三样东西：一个 RSI proposal 说不清改哪、现状是什么、怎么算改完；一次实验没有能复现的版本坐标；一条结论没有可追加的判断记录。
+行为质量改动要能事后复核，需要三样记录：一个说清改哪、现状是什么、怎么算改完的实验提案；一次实验的版本坐标；一条可追加的判断记录。
 
-signal 补观察来源；RSI proposal 补执行前契约；样本补评估输入；执行与结论补判定数据与理由；版本补复现坐标。高风险 EV 卡只补授权与历史，不是普通改动的默认记录。
+signal 补观察来源；实验提案补执行前契约；样本补评估输入；执行与结论补判定数据与理由；版本补复现坐标。高风险 EV 卡只补授权与历史，不是普通改动的默认记录。
 
-明确不解决：结论怎么判（在 [evaluation.md](evaluation.md)）、什么节奏跑（在 [operations.md](operations.md)）、现场有效性（只认工程师回报）。
+本文不解决：结论怎么判（在 [evaluation.md](evaluation.md)）、什么节奏跑（在 [operations.md](operations.md)）、现场有效性（只认工程师回报）。
 
 ## 2 最小可执行模型
 
 按改动性质写：
 
-- 确定性 bug：最小回归测试 + PR；不产生 EV 卡或 RSI 记录。
+- 确定性 bug：最小回归测试 + PR；不产生 EV 卡或实验记录。
 - 内容缺口：内容记录（case / reference / ingest 的来源与验证）。
-- 行为质量：signal → RSI proposal → 一个或多个样本 → 执行 → 结论。
-- 高风险授权：轻量 EV 卡，记录授权、回滚与历史；不替代 RSI 或 PR。
+- 行为质量：signal → 实验提案 → 一个或多个样本 → 执行 → 结论。
+- 高风险授权：轻量 EV 卡，记录授权、回滚与历史；不替代实验或 PR。
 
 存储只分两种归属：资产进 git，运行时件留本地。判据是「这份数据是否逐轮变化」：proposal 契约、结论与授权是资产；逐轮进度、token 记录、池文件是运行时件。
 
@@ -47,6 +47,7 @@ predicted_effect: {metric: 组件执行错率, from: 0.6, to: "<0.3", measure: {
 validation: {method: golden_replay, success_criteria: golden 无回归且归因簇不再增长, rollback: revert}
 actual_cost: null                # validated 后必填 {tokens, source}
 decisions: []                    # 只追加：proposal / action / eval / decision 四类
+measure_evidence: []             # 只追加：每次 ev_measure --run --record 追加 PASS/FAIL 与 exit
 ```
 
 字段分两组。一组是执行契约，回答四个问题：
@@ -65,16 +66,19 @@ decisions: []                    # 只追加：proposal / action / eval / decisi
 
 另一组是审计链：`source_signals[].trajectory` 记问题在哪一段记录里，`decisions` 记谁在何时依据哪份证据判断什么。高风险 EV 卡只在授权时创建，不是普通改动的默认对象。
 
-四条完整性规则：
+五条完整性规则：
 
-1. 普通 signal 不产卡；只有高风险授权或历史归档才创建 EV 卡。行为质量改动走 RSI，不要求卡。
+1. 普通 signal 不产卡；只有高风险授权或历史归档才创建 EV 卡。行为质量改动走实验，不要求卡。
 2. 终态卡必须有判断记录。`validated`、`rejected`、`superseded` 的卡，`decisions` 里必须有对应结论与所依据的评估数据；缺了是审计缺口。
 3. `validated` 后 `actual_cost` 必填。没有实际成本记录的卡不可审计。
 4. `supersedes` 与 `superseded_by` 构成替换链；同一时刻每个 `target_component` 至多一张 `validated` 卡。
+5. 已有 `type: decision` 却仍停在 `in_experiment` 是状态滞后；CI 与面板都报同一件事，状态必须推进到终态。
 
 终态是 agent 依据合入前可得的验证做出的判断。现场有效性（工程师回报）在合入后的观察窗里结算，结果作为追加记录写回卡，不改变卡状态。
 
-必填字段清单以 `scripts/verify_proposals.py` 的 `REQUIRED` 为唯一事实源（`grep -n "^REQUIRED" scripts/verify_proposals.py`）。`target_component` 与 `predicted_effect.measure` 各有生效日检查，日期只写在脚本的 `TARGET_CUTOVER` 与 `MEASURE_CUTOVER` 常量里，本文不重复。存量卡豁免强制要求，缺口由 `python3 scripts/ev_measure.py --audit` 报出，不静默跳过。
+必填字段清单以 `scripts/verify_proposals.py` 的 `REQUIRED` 为准（`grep -n "^REQUIRED" scripts/verify_proposals.py`）。`target_component`、`predicted_effect.measure` 与 `measure_evidence` 各有生效日检查，日期只写在脚本的 `TARGET_CUTOVER`、`MEASURE_CUTOVER`、`MEASURE_EVIDENCE_CUTOVER` 常量里，本文不重复。
+
+存量卡豁免强制要求；预测口径缺口由 `ev_measure.py --audit` 报出，新卡的实测证据缺口由 `verify_proposals.py --check` 报出，不静默跳过。
 
 脱敏：卡进 git 时只含聚合值与证据引用（记录路径加事件索引、issue 号加段落号），不含现场原文。原文留在本地 `traces/evidence/`；跨机器或对外分享时证据降级为摘要，并在卡上标注缺失的部分。
 
@@ -150,6 +154,8 @@ conclusion:
 
 失败与补丁是中间产物，不落长期记录。审查结论只追加，不就地改写；要改判就重跑一次评估、写一条新结论，旧结论留在记录里并标作废原因。
 
+搜索循环内的接受与拒绝不是结论。它们记在决策记录里，字段是 `run / loop / kind / step / candidate / parent / score / baseline / accepted / reason`。决策记录只追加，供复盘与面板读数；合入仍以配对检验的结论为准。
+
 ### 3.4 版本
 
 版本是执行与结论的共同坐标，六个字段缺一不可：
@@ -158,12 +164,12 @@ conclusion:
 |---|---|---|
 | 评估协议 | `protocol` | 样本分层、答案可见性、结论含义；改了它旧结论不可比 |
 | 可调策略 | `policy` | 主指标、阈值、样本量、成本预算、测试集划分 |
-| 基线知识库 | `base_kb` | 改动前检出的 HEAD 短 sha（`kb_rev` 同口径） |
-| 候选知识库 | `candidate_kb` | 候选 worktree 的 HEAD；有未提交补丁时写成 `<base>+patch:<补丁哈希>`，worktree 失效记 `unknown` |
+| 基线知识库 | `base_kb` | 改动前 `knowledge/` 的内容哈希（`python3 scripts/kb_rev.py --content`；HEAD 短 sha 只留给 trace 的 `kb_rev`） |
+| 候选知识库 | `candidate_kb` | 候选 worktree 的 `knowledge/` 内容哈希；有未提交补丁时再带 `+patch:<补丁哈希>`，worktree 失效记 `unknown` |
 | 候选改动 | `candidate` | 候选 id；pilot 的补丁在隔离 worktree 内未提交，差异由 `candidate_kb` 的 patch 哈希标识 |
 | 模型 | `model` | provider、model、思考等级；trace 的 `model`、非 DSH agent 写入的显式值，或 `harness_session` 对应的 DSH 会话记录；取不到写 `unknown` |
 
-判定时协议、策略、基线知识库与模型必须相同；候选知识与候选改动可以不同，但差异必须等于候选补丁。两个知识库版本都要记：基线是 HEAD 短 sha；候选是 HEAD，或候选 worktree 有未提交补丁时的 `<base>+patch:<补丁哈希>`；worktree 已失效记 `unknown`。
+判定时协议、策略、基线知识库与模型必须相同；候选知识与候选改动可以不同，但差异必须等于候选补丁。两个知识库版本都要记：基线是 `knowledge/` 的内容哈希；候选是候选 worktree 的内容哈希，有未提交补丁时再带 `+patch:<补丁哈希>`；worktree 已失效记 `unknown`。
 
 两项记录的变更方式不同：改协议要单独走一次评审并升版本，旧结论标上当时的版本；改策略写在 `sleuth.config.yaml 的 evolution.policy`，加载时校验未知键、非法枚举与缺失字段，哈希写进 `versions.policy`。改过的策略与旧结论不可直接比较。
 
@@ -180,6 +186,7 @@ conclusion:
 | 评估台影响记录 | `.s2-replay/arena/impact.yaml` | 否 | `eval_arena.py --gate` |
 | 内容流程执行记录 | `metrics/skill-exec-log.yaml` | 否 | `log_skill_exec.py` |
 | 结论与执行记录（v1） | `.s2-replay/evolve/conclusions.jsonl`、`runs.jsonl` | 否 | `evolve.py judge --record`；`evolve.py pilot decide` |
+| 搜索循环决策记录 | `<state>.decisions.jsonl` 或 spec 指定的路径 | 否 | `loop` / `experiment arms` 的循环 |
 | 条目使用记录与本期读数（源） | `metrics/entry-activity.d/<周>.yaml`、`metrics/timeline.d/<期号>.yaml` | 是 | 汇总、结算与组装脚本 |
 | 记录生成物 | `metrics/entry-activity/<部署>.yaml`、`metrics/timeline.yaml` | 是，但不手改 | 主干 job 或本地重建 |
 | 会话与任务状态 | `proposals/sessions/`、`proposals/tasks/` | 否 | 会话脚本 |
@@ -191,13 +198,13 @@ conclusion:
 2. 一行一条自包含。按周或按期的源文件配 `merge=union`，它是行级合并：嵌套结构里两人在同一处各插一段会拼出非法 YAML，所以每行带 `run`、`kind`、`id` 三个键，读端按三元组去重。
 3. 加锁。同一克隆内共享的运行时件（执行记录、结算进度）由写侧持 flock；无锁并发实测里 16 次写入只剩 3 条。读取一律走封装好的入口，不在别处重新实现解析。
 
-存储边界是同一克隆内共享，跨克隆与跨机不聚合。跨机的数据走聚合值进 `metrics/timeline.d/`；运行时件的路径用 `python3 scripts/shared_dir.py <名字>` 解析到主检出，不写相对路径。部署标识取环境变量 `ASCEND_SLEUTH_DEPLOYMENT`，缺省取主检出的目录名；同一克隆的所有 worktree 得到同一个值，面板只读本部署那一份。
+存储边界是同一克隆内共享，跨克隆与跨机不聚合。跨机的现场比率走部署上报（`metrics/field.d/`，见 `docs/mechanism/diagnosis-observability.md` 3.3.1）；`metrics/timeline.d/` 仍按部署分开、不跨部署合并。运行时件的路径用 `python3 scripts/shared_dir.py <名字>` 解析到主检出，不写相对路径。部署标识按 `ASCEND_SLEUTH_DEPLOYMENT` → `sleuth.config.yaml` 的 `deployment.name` → `.local/deployment-id`（首次生成）→ 主检出目录名的顺序取；同一克隆的所有 worktree 得到同一个值，面板只读本部署那一份。
 
 ### 3.6 记录之间的接口
 
 记录之间是单向数据流：卡声明预期，样本提供输入，执行产生指标与成本，结论比较两侧，影响记录追加一次判定。接口按数据流定义，读文件、调模型、发 PR 都由适配器负责。
 
-| 端口 | 方法 | 输入 → 输出 |
+| 接口 | 方法 | 输入 → 输出 |
 |---|---|---|
 | 样本源 | `load()` | → 样本列表 |
 | 执行器 | `evaluate(sample, versions)` | 样本、版本 → 执行 |
@@ -211,7 +218,13 @@ conclusion:
 
 三条约定。权限在接口层强制：执行器拿到的样本不含答案，评分器与评估器拿到的含答案，归因与起草拿到的是反馈集。缺数据返回 `unknown`，不返回 0 或空字符串。错误只保留四类——数据缺失、版本不一致、评审不可用、结果格式错误——统一映射到 `unknown`，不吞异常。
 
-端口层已在 `scripts/evolve/ports.py` 定义五个 Protocol：样本源、执行器、评分器、记录存储、周读数。归因器、改动起草、评估器与现场来源还只有设计，没有对应 Protocol；适配器层（`scripts/evolve/adapters/`）已落地，旧脚本仍保留为完整实现，适配器只做临时/演进期的薄包装；归因器、改动起草、评估器与现场来源仍只有设计。完整设计见 `proposals/2026-11-17-self-evolution-design.md` 第 5.5 节，那里是档案，不作为执行依据。
+代码里固化为可替换接口的有三处：
+
+- 记录存储 `Backend`（`store/ports.py`）：本地文件与内存两个实现；`store/service.py` 的 `RSIStore` 只依赖它。
+- trace 源 `TraceSource`（`trace_source.py`）：`trace_attribution.sync` 以参数注入。
+- issue 源 `IssueSource`（`sources/base.py`）：GitHub 与本地导出两个实现经 `sources/registry.py` 注册，`adapters/issues.py` 注入。
+
+其余接口是模块间函数调用与 CLI 契约：归因、改动起草与判定是领域函数（`trace_attribution.py`、`proposal_engine.py`、`decision.py`）。适配器层（`scripts/evolve/adapters/`）只包旧脚本，旧脚本仍是完整实现。
 
 ### 3.7 内容流程的执行记录
 
@@ -243,9 +256,11 @@ schema 在 `metrics/skill-exec-log.yaml`，只追加；`scripts/log_skill_exec.p
 
 ### 5.1 已落地
 
-- 卡 schema 与生命周期完整性校验、两道生效日检查：`scripts/verify_proposals.py --check`（CI job `proposal-audit`）、`MEASURE_CUTOVER`、`TARGET_CUTOVER`；豁免缺口由 `ev_measure.py --audit` 报出。
-- 评审把手与替换链：`python3 scripts/ev_measure.py <卡号> --run` 打印命令、实测与退出码；`supersedes` 与 `superseded_by` 已进 schema。
-- v1 数据契约与命令：`scripts/evolve/` 的 `contracts.py`、`object_types.py`、`metrics.py`、`statistics.py`、`decision.py`、`pools.py`、`policy.py`、`samples.py`、`records.py`、`ports.py`；CLI 子命令 `policy`（check / show）、`sample`（new / list / check / review / promote / retire / set-purpose / absorb / draw-test）、`judge`、`brief`；结论与执行记录追加进 `.s2-replay/evolve/`。
+- 卡 schema 与生命周期完整性校验、三道生效日检查：`scripts/verify_proposals.py --check`（CI job `proposal-audit`）、`MEASURE_CUTOVER`、`TARGET_CUTOVER`、`MEASURE_EVIDENCE_CUTOVER`；预测口径缺口由 `ev_measure.py --audit` 报出，新卡实测证据缺口由 `verify_proposals.py --check` 报出。
+- 评审把手与替换链：`python3 scripts/ev_measure.py <卡号> --run --record` 打印命令、实测与退出码，并把这次实测追加进卡的 `measure_evidence`；`supersedes` 与 `superseded_by` 已进 schema。
+- `validated` 的实测门：生效日后的卡标 `validated` 必须有一条同命令的 PASS `measure_evidence`；只写 `measure.reason` 的卡不能标 `validated`。存量卡不追溯，缺口由 `verify_proposals.py --check` 报出。
+- 体检读数：`measure_evidence_cards` 是卡内有 PASS 证据的卡数；`runnable_never_measured` 取卡内证据与 `metrics/ev-measure-log.yaml` 的并集，日志只作本机运行历史——fresh clone 不会把已有 PASS 的卡报成「从未执行」。
+- v1 数据契约与命令：`scripts/evolve/` 的 `contracts.py`、`object_types.py`、`metrics.py`、`statistics.py`、`decision.py`、`pools.py`、`policy.py`、`samples.py`、`records.py`；CLI 子命令 `policy`（check / show）、`sample`（new / list / check / review / promote / retire / set-purpose / absorb / draw-test）、`judge`、`brief`；结论与执行记录追加进 `.s2-replay/evolve/`。
 - 指标校验与执行记录：`scripts/verify_metrics.py --check`；执行记录的 schema、写入、校验、读取与聚合进 timeline。
 - 条目使用记录的源与生成物、`merge=union`、行级去重：见 [diagnosis-observability.md](diagnosis-observability.md)。
 
@@ -272,7 +287,7 @@ schema 在 `metrics/skill-exec-log.yaml`，只追加；`scripts/log_skill_exec.p
 |---|---|
 | 卡 schema 与校验 | `scripts/verify_proposals.py`（`REQUIRED` / `TARGET_CUTOVER` / `MEASURE_CUTOVER`）、`examples/sample-idea.yaml` |
 | 卡的影响视图与水位 | `scripts/ev_proposal.py --impact`、`--waterline`、`--mark-merged --from-prs` |
-| 预测实测 | `scripts/ev_measure.py --run`、`--audit`、`metrics/ev-measure-log.yaml` |
+| 预测实测 | `scripts/ev_measure.py --run --record`、`--audit`、`metrics/ev-measure-log.yaml`、卡内 `measure_evidence` |
 | 卡库聚合与审计缺口 | `scripts/ev_board_data.py` |
 | 执行记录 | `scripts/log_skill_exec.py`、`scripts/verify_exec_log.py`、`scripts/tail_exec_log.py`、`scripts/exec_log_path.py` |
 | 指标与 timeline | `scripts/metrics_snapshot.py`、`scripts/build_timeline.py`、`scripts/verify_metrics.py`、`metrics/gates.yaml` |

@@ -8,7 +8,7 @@
 
     调用方（任何 skill）→ evolve_intake record <观察载荷>
                               │ 读 sleuth.config.yaml 的 evolution.role
-                              ├─ maintainer  → 写信号台账，上游分诊后走 RSI
+                              ├─ maintainer  → 写信号记录，上游分诊后走实验
                               ├─ signal-only → 写 proposals/signals/<部署>-<哈希>.yaml
                               └─ off         → 不落盘，只打印一行
 
@@ -20,7 +20,7 @@
 ## 记录层能保证什么、不能保证什么
 
 能：证据不空、组件与出处可解析、同一信号去重计数。这些是确定性的，脚本可以判。
-不能：这条信号值不值得升级成 RSI 候选——那要读组件、读候选队列、读指标，是上游分诊层的事。
+不能：这条信号值不值得升级成受控实验候选——那要读组件、读候选队列、读指标，是上游分诊层的事。
 
 ## 用法
 
@@ -40,6 +40,7 @@ import yaml
 
 import evolve_signals as ES
 import evolve_mode as EM
+from _cli import main_entry
 
 PLACEHOLDER_EVIDENCE = {"待填", "todo", "tbd", "证据", "无", "-", "...", "同上"}
 
@@ -70,13 +71,24 @@ def validate(root: Path, target: str, evidence: str, trajectory) -> list:
     return errors
 
 
-def soft_warnings(root: Path, trajectory) -> list:
-    """路徑样但解析不到的出处只提示，不拒收（制品 id 与 trace 锚本来就不是文件）。"""
+def soft_warnings(root: Path, trajectory, target: str = "") -> list:
+    """可疑但不拒收的两类：路径样却解析不到的出处、裸名 target 拼错。
+
+    制品 id 与 trace 锚本来就不是文件；裸名组件（如 `skills`）可能真是目录，所以只提示。
+    """
+    root = Path(root)
     out = []
     for t in trajectory or []:
         s = str(t).split("#")[0]
-        if "/" in s and re.search(r"\.[A-Za-z0-9]{1,6}$", s) and not (Path(root) / s).exists():
-            out.append(s)
+        if "/" in s and re.search(r"\.[A-Za-z0-9]{1,6}$", s) and not (root / s).exists():
+            out.append(f"出处解析不到（按制品 id 处理）：{s}")
+    tgt = (target or "").strip()
+    if tgt and "/" not in tgt and ":" not in tgt:
+        stems = [root / tgt, root / "skills" / tgt]
+        stems += [d / f"{tgt}{ext}" for d in (root, root / "scripts", root / "skills")
+                  for ext in (".py", ".md", ".yaml")]
+        if not any(s.exists() for s in stems):
+            out.append(f"target_component 是裸名「{tgt}」，仓库里找不到同名目录或脚本；拼写错也会照收，请确认")
     return out
 
 
@@ -84,31 +96,27 @@ def soft_warnings(root: Path, trajectory) -> list:
 def record(root: Path, *, signal: str, signal_text: str, target: str, evidence: str,
            trajectory, suggested: str = "", source: str = "evolve-check",
            session: str = "") -> dict:
-    role, mode_source = EM.read_role(root)
-    # 目标态：maintainer 先把观察落成信号；是否提升为 RSI 由分诊决定。
-    mode = "off" if role == "off" else "record-only"
+    role, role_source = EM.read_role(root)
+    # 目标态：maintainer 与 signal-only 都先把观察落成信号；是否提升为实验由分诊决定。
     errors = validate(root, target, evidence, trajectory)
     if errors:
         raise ValueError("；".join(errors))
 
-    if mode == "off":
-        return {"mode": mode, "mode_source": mode_source, "path": None}
+    if role == "off":
+        return {"role": role, "role_source": role_source, "path": None}
 
-    if mode == "record-only":
-        r = ES.add(root, signal=signal, target=target, evidence=evidence,
-                   trajectory=trajectory, suggested=suggested, source=source,
-                   session=session, signal_text=signal_text)
-        return {"mode": mode, "mode_source": mode_source, "path": r["path"],
-                "occurrences": r["doc"]["occurrences"]}
-
-    raise AssertionError(f"unreachable mode: {mode}")
+    r = ES.add(root, signal=signal, target=target, evidence=evidence,
+               trajectory=trajectory, suggested=suggested, source=source,
+               session=session, signal_text=signal_text)
+    return {"role": role, "role_source": role_source, "path": r["path"],
+            "occurrences": r["doc"]["occurrences"]}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="演进记录入口：采集 → 按部署声明分流")
     ap.add_argument("--root", type=Path, default=None, help="仓库根（默认当前检出顶层）")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("record", help="记录一条演进观察（信号台账）")
+    r = sub.add_parser("record", help="记录一条演进观察（信号记录）")
     r.add_argument("--signal", required=True, help="信号编号或自由文本（如 T10）")
     r.add_argument("--signal-text", default="", help="信号的中文含义")
     r.add_argument("--target", required=True, help="要改的组件：仓库内路径或组件名")
@@ -132,19 +140,17 @@ def main(argv=None):
         print(f"✗ {e}", file=sys.stderr)
         return 2
 
-    warns = soft_warnings(root, args.trajectory)
+    warns = soft_warnings(root, args.trajectory, args.target)
     for w in warns:
-        print(f"! 出处解析不到（按制品 id 处理）：{w}", file=sys.stderr)
+        print(f"! {w}", file=sys.stderr)
 
-    mode = res["mode"]
-    if mode == "off":
-        print(f"skip：部署声明 off（{res['mode_source']}）——不记录")
-    elif mode == "record-only":
-        print(f"signal：{res['path']}（{res['occurrences']} 次；{res['mode_source']}）")
+    role = res["role"]
+    if role == "off":
+        print(f"skip：部署声明 off（{res['role_source']}）——不记录")
     else:
-        print(f"card：{res['path']}（骨架已填 source_signals，measure 待填；{res['mode_source']}）")
+        print(f"signal：{res['path']}（{res['occurrences']} 次；{res['role_source']}）")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main_entry(main))

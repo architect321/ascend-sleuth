@@ -40,6 +40,7 @@ import yaml
 from _stdio import write_text_lf
 from exec_log_path import resolve_rel, resolve_traces
 import entry_activity as ea
+from _cli import main_entry
 
 TRACES_DIR = Path("traces")   # 相对名；实际取哪一份由 resolve_traces() 决定（主检出共享侧）
 
@@ -56,7 +57,7 @@ def load_case(path: Path):
     return doc, doc["cases"][0], str(path)
 
 # 结算游标：登记的共享运行时件（锚主检出、跨 worktree 共读共写、gitignored）。
-# 为什么不写 ingest-state.json：那份是摄取台账（要跨机同步故 tracked、走 PR）；
+# 为什么不写 ingest-state.json：那份是摄取记录（要跨机同步故 tracked、走 PR）；
 # 游标只是本地幂等状态，进 git 会让每次结算都变成一次 PR（见 EV-2026-096）。
 SETTLE_STATE_REL = Path(".settle-state.json")
 LEGACY_CURSOR_KEYS = ("_trace_feedback", "_s2_feedback")
@@ -426,6 +427,4 @@ def main():
 
 
 if __name__ == "__main__":
-    from _stdio import pin_utf8_stdio
-    pin_utf8_stdio()
-    main()
+    raise SystemExit(main_entry(main))

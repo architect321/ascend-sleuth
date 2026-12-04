@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const CHANNEL = '/sleuth-copilot'
     const NS = 'sleuth-copilot'
     // 与 package.json 的 version 一起改；页面上的版本串是判断装没装到新版的依据。
-    const PLUGIN_VERSION = '0.25.1'
+    const PLUGIN_VERSION = '0.26.0'
     const POLL_MS = 10000
     // 查合入的逐条进度：主 RPC 在跑时每 500 ms 问一次进度端点；连续 3 次失败就静默停轮询，
     // 不打断整批（最终结果仍以主 RPC 为准）。
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
     const KB_RECHECK_DELAYS_MS = [30000, 60000]
     const PREFS_KEY = 'dsh-sleuth-copilot.prefs.v2'
     const FILTER_KEYS = ['all', 'open', 'pending', 'sediment']
-    // PR 台账允许的状态（与 scripts/pr_status.py 的 STATES 一致）。
+    // PR 记录允许的状态（与 scripts/pr_status.py 的 STATES 一致）。
     const PR_STATE_KEYS = ['open', 'merged', 'closed', 'unknown']
     // 详情抬头默认收起成四行；「展开全文」优先看实际溢出（scrollHeight > clientHeight）。
     // 离线渲染没有布局引擎，拿不到尺寸时退回这个字数近似：四行在 400–510px 列宽下约 110–150 字，
@@ -118,6 +118,8 @@ window.__ModuleLoader__.load({
       'hint.unpinned': '状态条已恢复跟随本会话。',
       'title.empty': '诊断状态条',
       'title.error': '诊断状态条暂不可用',
+      'error.noPython': '取不到诊断数据：未找到可用的 Python 3',
+      'error.noPythonHint': '安装 Python 3 后重试。状态条与诊断脚本都依赖它。',
       'action.start': '开始诊断',
       'action.resume': '续接诊断',
       'action.material': '贴材料继续',
@@ -125,6 +127,7 @@ window.__ModuleLoader__.load({
       'action.feedback': '回报结果',
       'action.promote': '升格草稿',
       'action.retry': '重试',
+      'action.copyDetail': '复制详情',
       'action.refresh': '刷新',
       'action.expand': '展开状态条',
       'action.collapse': '收起状态条',
@@ -140,7 +143,8 @@ window.__ModuleLoader__.load({
       'action.copySediment': '复制沉淀指令',
       'action.copyPromote': '复制升格指令',
       'action.copyFeedback': '复制回报指令',
-      'action.copySample': '复制候选样本指令',
+      'action.addEval': '加入评测集',
+      'action.addEvalNote': '生成候选样本，先 dry-run；不自动 active',
       'action.openSession': '切到该诊断的会话',
       'action.closeMenu': '关闭菜单',
       'waiting': '在等',
@@ -150,6 +154,7 @@ window.__ModuleLoader__.load({
       'waitingOn.upstream': '等上游',
       'waitingOn.ended': '已收尾',
       'steps': '第 {n}/{m} 步',
+      'stepsOver': '第 {n} 步',
       'stepsShort': '{n}/{m}',
       'chip.miss': '知识库未覆盖',
       'chip.excluded': '已排除 {n} 条',
@@ -203,7 +208,7 @@ window.__ModuleLoader__.load({
       'queue.open': '{n} 单进行中',
       'queue.pending': '{n} 单待回报',
       'queue.sediment': '{n} 单可沉淀',
-      'empty.body': '本会话还没有诊断轨迹。跑一次 /diagnose 后，这一行会显示本会话的第几步、在等什么、下一步做什么。',
+      'empty.body': '本会话还没有诊断轨迹。贴日志或点「开始诊断」后，这里显示第几步、在等什么与下一步。',
       'empty.collapsed': '本会话还没有诊断轨迹',
       'empty.meaning': '数据来自检出里的 traces/；状态判据在 scripts/_trace_state.py。',
       'error.reopen': '数据来自 traces/；判据在 scripts/_trace_state.py。',
@@ -455,10 +460,10 @@ window.__ModuleLoader__.load({
       'sediment.prState.unknown': '未确认',
       'sediment.prSource.platform': '平台查询',
       'sediment.prSource.manual': '手动确认',
-      'sediment.prSource.ledger': '台账',
+      'sediment.prSource.ledger': 'PR 记录',
       'sediment.detail.lastChecked': '上次查证',
-      'sediment.detail.closedDraft': '草稿不在 inbox；这条记录来自收尾日志（close-log）或 PR 台账。',
-      'sediment.detail.prBroken': 'PR 台账里这份草稿的记录不是对象，先修台账再撤销。',
+      'sediment.detail.closedDraft': '草稿不在 inbox；这条记录来自收尾日志（close-log）或 PR 记录。',
+      'sediment.detail.prBroken': 'PR 记录里这份草稿的条目不是对象，先修记录再撤销。',
       'sediment.checkFailed': '查合入没有全部成功；查不到的行记为「未确认」，也可以手动改状态。',
       'sediment.checkFailedWith': '查合入没有全部成功；查不到的行记为「未确认」，也可以手动改状态（原因：{reason}）。',
       'sediment.checkDoneOne': '查合入完成：{pr} · {state}',
@@ -476,7 +481,7 @@ window.__ModuleLoader__.load({
       'sediment.manualState': '手动改状态',
       'sediment.manualTitle': '手动改 PR 状态',
       'sediment.prompt.sub': '预览将填入输入框的指令',
-      'sediment.manualSub': '平台查不到时按人工确认写 PR 台账，来源记为「手动确认」；下次查合入仍以平台结果为准。',
+      'sediment.manualSub': '平台查不到时按人工确认写 PR 记录，来源记为「手动确认」；下次查合入仍以平台结果为准。',
       'sediment.manualDone': 'PR 状态已手动记为：{state}',
       'sediment.primary.checkAll': '查全部合入状态',
       'sediment.primary.closeBatch': '合入后收尾',
@@ -487,20 +492,20 @@ window.__ModuleLoader__.load({
       'sediment.checkError.E_NO_AUTH': '没配 token',
       'sediment.checkError.E_FETCH': '查询失败',
       'sediment.checkError.E_PLATFORM': '平台适配器不可用',
-      'sediment.checkError.E_NOT_FOUND': '台账里没有这条 PR',
-      'sediment.checkError.E_LEDGER': '台账写入失败',
+      'sediment.checkError.E_NOT_FOUND': 'PR 记录里没有这条 PR',
+      'sediment.checkError.E_LEDGER': 'PR 记录写入失败',
       'sediment.checkError.unknown': '未知原因',
-      'sediment.prompt.fallbackTitle': '写不进台账时的指令',
+      'sediment.prompt.fallbackTitle': '写不进记录时的指令',
       'sediment.fallback.targetTitle': '写推送目标时的指令',
       'sediment.fallback.sub': '面板写不进本地文件；这条指令填进输入框后交给会话里的 agent 执行，不会自动发送。',
-      'sediment.fallback.checked': '平台已经查到：{state}；这次没写进 PR 台账。',
-      'sediment.fallback.checkedMany': '平台已经查到 {n} 条：{list}；这次没写进 PR 台账。',
-      'sediment.fallback.ledgerLede': '面板没把结果写进 PR 台账。',
+      'sediment.fallback.checked': '平台已经查到：{state}；这次没写进 PR 记录。',
+      'sediment.fallback.checkedMany': '平台已经查到 {n} 条：{list}；这次没写进 PR 记录。',
+      'sediment.fallback.ledgerLede': '面板没把结果写进 PR 记录。',
       'sediment.fallback.settingsLede': '面板没把推送目标写进本地配置。',
       'sediment.fallback.policyLede': '面板的子进程被拒绝。',
       'sediment.fallback.reason': '原因：{reason}',
       'sediment.fallback.command': '请在仓库根目录执行：',
-      'sediment.fallback.ledger': 'PR 台账：{path}',
+      'sediment.fallback.ledger': 'PR 记录：{path}',
       'sediment.fallback.settings': '配置文件：{path}',
       'sediment.fallback.repairFile': '这条命令也报权限错误时，先确认没有残留的 python 进程，再删掉该文件旁的 .lock 文件重试。',
       'sediment.fallback.repairFileAcl': '仍不行就看它的只读属性与访问控制列表（ACL）。',
@@ -556,6 +561,7 @@ window.__ModuleLoader__.load({
       'sel.scopeSelected': '所选 {n} 项',
       'sel.menuEmpty': '所选没有可执行的批次动作。',
       'sel.sedimentSelected': '沉淀所选 {n} 单',
+      'sel.sampleSelected': '加入评测集 {n} 单',
       'sel.sedimentAll': '沉淀当前筛选 {n} 单',
       'sel.copyList': '复制所选清单',
       'sel.copyDone': '已复制 {n} 项的清单',
@@ -568,7 +574,7 @@ window.__ModuleLoader__.load({
       'sel.checkSelected': '查合入 {n} 份',
       'sel.checkingSelected': '查合入中 {n}/{m}',
       'sel.checkNone': '所选没有待合入的行。',
-      'sel.writeReadonly': '当前会话只读，不写台账。',
+      'sel.writeReadonly': '当前会话只读，不写 PR 记录。',
       'sel.stale': '数据可能过期，先刷新再执行。',
       'sel.scopedLoading': '正在按所选生成指令…',
       'sel.scopedFailed': '按所选生成指令失败：{reason}',
@@ -592,7 +598,7 @@ window.__ModuleLoader__.load({
       'sediment.primary.check': '查合入状态',
       'sediment.primary.close': '生成收尾指令',
       'sediment.secondary.pr': '提 PR（{n}）',
-      'sediment.secondary.checkHint': '查台账里全部待合入的 PR；同一个 PR 只查平台一次',
+      'sediment.secondary.checkHint': '查记录里全部待合入的 PR；同一个 PR 只查平台一次',
       'sediment.prShared': '同 PR {n} 份',
       'sediment.prSharedHint': '同一 PR 有 {n} 份草稿',
       'sediment.detail.prShared': '同一 PR 有 {n} 份草稿',
@@ -689,6 +695,9 @@ window.__ModuleLoader__.load({
       'kb.laterUnavailable': '稍后没记上：状态条连不上后台，稍后再试。',
       'kb.missing': '没找到 Ascend Sleuth 整页；确认面板包已安装，或稍后再试。',
       'kb.collapsed': '知识库有更新',
+      'kb.collapsedN': '知识库落后 {n}',
+      'kb.panelCollapsedN': '面板代码落后 {n}',
+      'kb.why': '同步后才能查到最近合入的 case',
       'kb.panelCollapsed': '面板代码有更新',
       // 受限档位 fetch 被拒、退回只读探测：远端有新提交、落后数未知。
       'kb.degraded': '远端有新提交（落后数未知）',
@@ -716,6 +725,8 @@ window.__ModuleLoader__.load({
       'hint.unpinned': 'The status bar follows the session again.',
       'title.empty': 'Diagnosis status bar',
       'title.error': 'Diagnosis status bar unavailable',
+      'error.noPython': 'Cannot load diagnosis data: no usable Python 3',
+      'error.noPythonHint': 'Install Python 3, then retry. Both the status bar and the diagnosis scripts need it.',
       'action.start': 'Start diagnosis',
       'action.resume': 'Resume',
       'action.material': 'Continue with logs',
@@ -723,6 +734,7 @@ window.__ModuleLoader__.load({
       'action.feedback': 'Report outcome',
       'action.promote': 'Promote draft',
       'action.retry': 'Retry',
+      'action.copyDetail': 'Copy details',
       'action.refresh': 'Refresh',
       'action.expand': 'Expand status bar',
       'action.collapse': 'Collapse status bar',
@@ -738,7 +750,8 @@ window.__ModuleLoader__.load({
       'action.copySediment': 'Copy sediment command',
       'action.copyPromote': 'Copy promote command',
       'action.copyFeedback': 'Copy outcome command',
-      'action.copySample': 'Copy sample intake command',
+      'action.addEval': 'Add to eval set',
+      'action.addEvalNote': 'Create candidate samples; dry-run only, never auto-active',
       'action.openSession': 'Open the diagnosis session',
       'action.closeMenu': 'Close menu',
       'waiting': 'Waiting for',
@@ -748,6 +761,7 @@ window.__ModuleLoader__.load({
       'waitingOn.upstream': 'upstream',
       'waitingOn.ended': 'closed',
       'steps': 'Step {n}/{m}',
+      'stepsOver': 'Step {n}',
       'stepsShort': '{n}/{m}',
       'chip.miss': 'not in knowledge base',
       'chip.excluded': '{n} excluded',
@@ -801,7 +815,7 @@ window.__ModuleLoader__.load({
       'queue.open': '{n} open',
       'queue.pending': '{n} pending outcome',
       'queue.sediment': '{n} to sediment',
-      'empty.body': 'No diagnosis trace in this session yet. Run /diagnose and this bar shows the step, what it waits for, and what comes next.',
+      'empty.body': 'No diagnosis trace in this session yet. Paste logs or choose Start diagnosis, then this bar shows the step, what it waits for, and what comes next.',
       'empty.collapsed': 'No diagnosis trace in this session yet',
       'empty.meaning': 'Data comes from traces/; status rules live in scripts/_trace_state.py.',
       'error.reopen': 'Data comes from traces/; rules live in scripts/_trace_state.py.',
@@ -1153,6 +1167,7 @@ window.__ModuleLoader__.load({
       'sel.scopeSelected': '{n} selected',
       'sel.menuEmpty': 'No batch action applies to this selection.',
       'sel.sedimentSelected': 'Sediment {n} selected',
+      'sel.sampleSelected': 'Add {n} to eval set',
       'sel.sedimentAll': 'Sediment {n} in this filter',
       'sel.copyList': 'Copy selection list',
       'sel.copyDone': 'Copied {n} rows',
@@ -1286,6 +1301,9 @@ window.__ModuleLoader__.load({
       'kb.laterUnavailable': 'Could not record the later reminder: the status bar cannot reach the host. Try again later.',
       'kb.missing': 'Ascend Sleuth page not found. Check that the panel package is installed, or try again later.',
       'kb.collapsed': 'Knowledge base has updates',
+      'kb.collapsedN': 'Knowledge base is {n} behind',
+      'kb.panelCollapsedN': 'Panel code is {n} behind',
+      'kb.why': 'Syncing is what makes recently merged cases searchable',
       'kb.panelCollapsed': 'Panel code has updates',
       'kb.degraded': 'The remote has new commits (behind count unknown)',
       'kb.error': 'Background check failed: {time} {reason}',
@@ -1349,6 +1367,7 @@ window.__ModuleLoader__.load({
       '.scp-handle-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--scp-fw-medium);color:var(--scp-text);}',
       '.scp-handle-meta{flex:none;font-variant-numeric:tabular-nums;color:var(--scp-muted);}',
       '.scp-handle-pending{flex:none;color:var(--scp-warn);font-weight:var(--scp-fw-semi);}',
+      '.scp-handle-kb{flex:none;color:var(--scp-warn);font-weight:var(--scp-fw-semi);}',
       '.scp-handle .scp-chevron{opacity:.65;}',
       '.scp-surface{display:flex;flex-direction:column;gap:6px;padding:6px 10px;border:1px solid var(--scp-border);border-radius:12px;background:color-mix(in srgb, var(--scp-surface) 76%, transparent);transition:border-color 180ms ease,background-color 180ms ease;}',
       '.scp-root[data-mode="bound"] .scp-surface,.scp-root[data-mode="recent"] .scp-surface{padding:7px 10px;}',
@@ -2410,12 +2429,15 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
     function stepsText(extra) {
       const current = Number(extra && extra.currentStep) || 0
       const max = Number(extra && extra.maxSteps) || 6
+      // 超过诊断流程的步数（续接、报告修订会把步号继续往上记）：分母不再表示进度，只报步号。
+      if (current > max) return tr('stepsOver', { n: current })
       return tr('steps', { n: current > 0 ? current : '—', m: max })
     }
 
     function stepsShort(extra) {
       const current = Number(extra && extra.currentStep) || 0
       const max = Number(extra && extra.maxSteps) || 6
+      if (current > max) return tr('stepsOver', { n: current })
       return tr('stepsShort', { n: current > 0 ? current : '—', m: max })
     }
 
@@ -2616,8 +2638,18 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
     }
 
     function sampleDraft(row) {
-      return '用 /eval-ingest 从 ' + traceSource(row) + ' 生成候选样本，'
-        + '先跑 sample new --from trace --dry-run 看完整性与查重'
+      return '用 /eval-ingest 从 ' + traceSource(row) + ' 生成候选评测样本，'
+        + '先跑 sample new --from trace --dry-run --json 看状态与查重；'
+        + '不要自动 active，等我确认根因与修复。'
+    }
+
+    function sampleBatchDraft(rows) {
+      const list = (rows || []).filter((item) => item && item.file)
+      const lines = list.map((item) => '- ' + traceSource(item)
+        + '（' + String(item.sessionId || '') + '）').join('\n')
+      return '用 /eval-ingest 批量从以下已闭环 trace 生成候选评测样本：\n' + lines + '\n'
+        + '逐条先跑 sample new --from trace --dry-run --json；汇总完整性与查重后给我确认；'
+        + '不要自动 active，等我确认根因与修复。'
     }
 
     // 能不能起沉淀：看「这单还没沉淀、有内容、不是已有 case 覆盖的单」，不看 agent 有没有
@@ -2674,7 +2706,8 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         : ''
       return [
         '查 ' + row.activeCase + ' 的上游状态（只查上游，不续接诊断；来源 ' + traceSource(row) + '）。',
-        '1) 先跑 python3 scripts/doctor.py --json 确认 gh 已安装并登录' + gap
+        '1) 先跑 python3 scripts/doctor.py --json：GitHub 锚点需要 gh 已安装并登录；'
+          + 'GitCode 或其他主机的锚点不需要 gh（脚本会判「不可查证」，请人工打开 url 核对）' + gap
           + '；不可用就停并报缺口，不要猜。网络是否可用以第 2 步的「不可查证」结局为准。',
         '2) 跑 python3 scripts/verify_upstream_outcomes.py --case ' + row.activeCase
           + ' --dry-run --json 看结论' + known + verified + '。',
@@ -3096,7 +3129,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
       return 'groom'
     }
 
-    // 决策枚举是台账里的机器值，展开视图里给人看时换成中文；未知值原样保留。
+    // 决策枚举是记录里的机器值，展开视图里给人看时换成中文；未知值原样保留。
     function sedDecisionLabel(value) {
       const key = String(value || '')
       if (!key) return tr('label.none')
@@ -3691,6 +3724,14 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         label: tr('action.handoff'),
         onSelect: () => fillAndClose(handoffDraft(row)),
       })
+      if (row && ['resolved', 'escalated', 'archived'].includes(row.status)) {
+        instructItems.push({
+          key: 'sample',
+          label: tr('action.addEval'),
+          note: tr('action.addEvalNote'),
+          onSelect: () => fillAndClose(sampleDraft(row)),
+        })
+      }
       groups.push({ key: 'instruct', title: tr('group.instruct'), items: instructItems })
 
       const settleItems = []
@@ -3841,13 +3882,6 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         label: tr('action.copyResume'),
         onSelect: () => copyItem({ text: resumeDraft(row) }),
       }]
-      if (row && ['resolved', 'escalated', 'archived'].includes(row.status)) {
-        copyItems.push({
-          key: 'sample-copy',
-          label: tr('action.copySample'),
-          onSelect: () => copyItem({ text: sampleDraft(row) }),
-        })
-      }
       groups.push({ key: 'copy', title: tr('group.copy'), items: copyItems })
 
       const navItems = []
@@ -4265,7 +4299,16 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         const kbPanel = kbNotice ? Math.max(0, Number(kbNotice.panel) || 0) : 0
         // 只有面板代码的提交说「面板代码落后」；其余（含读不到改动面的旧状态）说知识库。
         const kbKind = kbNotice && kbNotice.kind === 'panel' ? 'panel' : 'knowledge'
-        const kbTagKey = kbKind === 'panel' ? 'kb.panelCollapsed' : 'kb.collapsed'
+        // 收起态只给短句：落后数未知时退回「知识库有更新」，否则写「知识库落后 N」。
+        const kbTagText = kbNotice
+          ? (kbDegraded
+            ? tr(kbKind === 'panel' ? 'kb.panelCollapsed' : 'kb.collapsed')
+            : tr(kbKind === 'panel' ? 'kb.panelCollapsedN' : 'kb.collapsedN', { n: kbBehind }))
+          : null
+        // 读屏要完整一句：视觉上短的「知识库落后 3」，念出来是「知识库落后 3 个提交」。
+        const kbTagLabel = kbTagText === null
+          ? null
+          : (kbDegraded ? kbTagText : tr(kbKind === 'panel' ? 'kb.panelBehind' : 'kb.behind', { n: kbBehind }))
         const kbWhen = kbNotice && !kbDegraded && kbNotice.checkedAt
           ? tr('kb.checked', { time: shortClock(String(kbNotice.checkedAt)) })
           : ''
@@ -4417,20 +4460,21 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
           title: tr('region') + ' v' + PLUGIN_VERSION,
         }
 
-        function renderHandle(title, meta, pending) {
+        function renderHandle(title, meta, pending, kbTag, kbTagLabel) {
           return h('div', { className: 'scp-handle-wrap' },
             h('button', {
               ref: handleRef,
               type: 'button',
               className: 'scp-handle',
               'data-idle': idle ? 'true' : 'false',
-              'aria-label': tr('action.expand') + '：' + title + (meta ? '，' + meta : '') + (pending ? '，' + tr('chip.feedback') : ''),
+              'aria-label': tr('action.expand') + '：' + title + (meta ? '，' + meta : '') + (kbTag ? '，' + (kbTagLabel || kbTag) : '') + (pending ? '，' + tr('chip.feedback') : ''),
               title,
               onClick: toggleCollapsed,
             },
               h('span', { className: 'scp-ring', 'aria-hidden': 'true' }),
               h('span', { className: 'scp-handle-title' }, title),
               meta ? h('span', { className: 'scp-handle-meta' }, meta) : null,
+              kbTag ? h('span', { className: 'scp-handle-kb' }, kbTag) : null,
               pending ? h('span', { className: 'scp-handle-pending' }, tr('chip.feedback')) : null,
               IconChevron({ open: false })))
         }
@@ -4509,7 +4553,11 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
                 kbDegraded ? tr('kb.degraded')
                   : tr(kbKind === 'panel' ? 'kb.panelBehind' : 'kb.behind', { n: kbBehind })
                     + (kbWhen ? ' ' + kbWhen : '')),
-              kbPanel > 0 ? h('span', { className: 'scp-kb-notice-note' }, tr('kb.panel')) : null),
+              kbPanel > 0
+                ? h('span', { className: 'scp-kb-notice-note' }, tr('kb.panel'))
+                : (!kbDegraded && kbKind !== 'panel'
+                  ? h('span', { className: 'scp-kb-notice-note' }, tr('kb.why'))
+                  : null)),
             h('span', { className: 'scp-spacer' }),
             h('button', {
               type: 'button',
@@ -4573,6 +4621,9 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         const failed = s.phase === 'error' || (data && data.ok === false)
         if (failed) {
           const message = s.phase === 'error' ? s.message : (data && data.message ? data.message : tr('title.error'))
+          // 没装 Python 时脚本原话很长，读者要的是「哪件事坏了、装好再重试」。
+          // 原话仍留在 title 与「复制详情」里，供排查与转给支持。
+          const noPython = !!(data && data.ok === false && data.code === 'E_NO_PYTHON')
           if (collapsed) {
             return h('section', Object.assign({}, rootProps, { className: 'scp-root', 'data-mode': 'error', 'data-tone': 'error' }),
               renderHandle(tr('title.error'), null, false))
@@ -4582,11 +4633,17 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
               h('div', { className: 'scp-head' },
                 h('span', { className: 'scp-ring', 'aria-hidden': 'true' }),
                 h('span', { className: 'scp-badge' }, tr('title.error')),
-                h('span', { className: 'scp-wait', title: message }, message),
+                h('span', { className: 'scp-wait', title: message }, noPython ? tr('error.noPython') : message),
                 h('span', { className: 'scp-spacer' }),
+                noPython ? h('button', {
+                  type: 'button', className: 'scp-btn',
+                  onClick: () => copyAndFlash(message),
+                }, tr('action.copyDetail')) : null,
                 h('button', { type: 'button', className: 'scp-btn', onClick: () => refresh(true) }, tr('action.retry')),
                 renderKeepOpen(),
-                renderCollapse())))
+                renderCollapse()),
+              noPython ? h('div', { className: 'scp-hint' }, tr('error.noPythonHint')) : null,
+              hint ? h('div', { className: 'scp-hint' }, hint) : null))
         }
 
         const allRows = (data.all || [])
@@ -4597,7 +4654,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         if (!primary) {
           if (collapsed) {
             return h('section', Object.assign({}, rootProps, { className: 'scp-root', 'data-mode': 'empty', 'data-tone': 'idle' }),
-              renderHandle(tr('empty.collapsed'), kbNotice ? tr(kbTagKey) : null, false))
+              renderHandle(tr('empty.collapsed'), null, false, kbTagText, kbTagLabel))
           }
           return h('section', Object.assign({}, rootProps, { ref: rootRef, className: 'scp-root', 'data-mode': 'empty', 'data-tone': 'idle', onKeyDown: onRootKeyDown }),
             h('div', { className: 'scp-surface' },
@@ -4783,9 +4840,10 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
             'data-flash': flashStep ? 'true' : 'false',
           }), renderHandle(
             caseTitle(primary),
-            (flashStep || stepsShort(extra)) + (s.stale ? ' · ' + tr('chip.stale') : '')
-              + (kbNotice ? ' · ' + tr(kbTagKey) : ''),
-            isPending(primary)))
+            (flashStep || stepsShort(extra)) + (s.stale ? ' · ' + tr('chip.stale') : ''),
+            isPending(primary),
+            kbTagText,
+            kbTagLabel))
         }
 
         return h('section', Object.assign({}, rootProps, {
@@ -4936,7 +4994,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
       const [sedFilter, setSedFilter] = React.useState('all')
       const [promptKind, setPromptKind] = React.useState('')
       const [promptDetailsOpen, setPromptDetailsOpen] = React.useState(false)
-      // 写台账失败时的兜底指令：与普通指令预览同一个弹层，正文由失败上下文生成。
+      // 写记录失败时的兜底指令：与普通指令预览同一个弹层，正文由失败上下文生成。
       const [promptFallback, setPromptFallback] = React.useState(null)
       // 批量沉淀指令在弹层打开时冻结：后台每 10 秒刷新会重算 filtered，不能让名单在读者看的时候变。
       const [batchSed, setBatchSed] = React.useState(null)
@@ -4958,7 +5016,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
       // 显式选择态：默认不显示行前复选框（悬停才露），点「选择」或有勾选后全部露出。
       const [selecting, setSelecting] = React.useState({ diagnosis: false, sediment: false })
       const [batchMenu, setBatchMenu] = React.useState(false)
-      // 动作回执：prompt = 指令类（只写「已填入，未确认发送」）；write = 面板自己写台账，可反写。
+      // 动作回执：prompt = 指令类（只写「已填入，未确认发送」）；write = 面板自己写记录，可反写。
       const [receipt, setReceipt] = React.useState(null)
       const [receiptAsk, setReceiptAsk] = React.useState(false)
       // 所选范围的批次指令由 host 按 key 现算；加载中不让旧的全量指令先闪一下。
@@ -6594,7 +6652,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         })
       }
 
-      // 写台账被系统拒绝时的指令弹层：复用指令预览这一个面（复制 / 填入输入框），
+      // 写记录被系统拒绝时的指令弹层：复用指令预览这一个面（复制 / 填入输入框），
       // 正文由失败上下文生成。点了才填进输入框，不自动发送，也不覆盖读者正在写的内容。
       function openPromptFallback(head, text, sub, rows) {
         if (!text) return
@@ -6668,7 +6726,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
           + '先看计划（只读）：\npython3 scripts/sediment_undo.py ' + args + '\n'
           + '确认后执行：\npython3 scripts/sediment_undo.py ' + args + ' --apply\n'
           + '脚本逐份处理；被拒的会跳过并报原因，不要绕过。撤销还原沉淀状态，不改诊断状态；'
-          + 'PR 已关闭的行会一并清掉本地台账记录（PR 本身不动），撤销前先在平台上确认这些 PR 仍关闭；'
+          + 'PR 已关闭的行会一并清掉本地 PR 记录（PR 本身不动），撤销前先在平台上确认这些 PR 仍关闭；'
           + '要回到进行中，在诊断面板用「重新打开」。'
         openPromptFallback(tr('sediment.undo.batchTitle'), text, tr('sediment.undo.batchSub'), list)
       }
@@ -6692,7 +6750,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         closePrompt()
       }
 
-      // 台账版本：list 侧返回的 sha256，写动作带上做 CAS；还没有台账时为空、不带令牌。
+      // 记录版本：list 侧返回的 sha256，写动作带上做 CAS；还没有记录时为空、不带令牌。
       function ledgerSha() {
         const doc = sedDoc && sedDoc.target ? sedDoc.target : null
         return doc && typeof doc.sha256 === 'string' ? doc.sha256 : ''
@@ -6715,7 +6773,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
             const message = result && (result.message || (result.error && result.error.message))
             const writeKind = prWriteFailureKind(result)
             if (writeKind) {
-              // 台账没写进去时带 CAS 令牌；写配置失败时台账已经写过，旧令牌只会先撞 E_CAS。
+              // 记录没写进去时带 CAS 令牌；写配置失败时记录已经写过，旧令牌只会先撞 E_CAS。
               const target = failureCode(result) === 'E_SETTINGS' ? 'settings' : 'ledger'
               setTargetOpen(false)
               openPromptFallback(tr('sediment.fallback.targetTitle'), prWriteFallbackText(
@@ -6759,13 +6817,13 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
           })
           if (!result || result.ok === false) {
             const message = result && (result.message || (result.error && result.error.message))
-            // 失败也可能已经写了台账（查不到时写 unknown + checked_at），刷新把行里的状态与时间对齐。
+            // 失败也可能已经写了记录（查不到时写 unknown + checked_at），刷新把行里的状态与时间对齐。
             await refreshSediment(true)
             // 刷新期间切了会话：旧 key 的兜底弹层不能弹在新会话上。
             if (store.sessionId !== runSession) return
             const writeKind = prWriteFailureKind(result)
             if (writeKind) {
-              // 平台结果拿到了、台账没写进去：给一条能填进输入框的指令交给会话 agent 写。
+              // 平台结果拿到了、记录没写进去：给一条能填进输入框的指令交给会话 agent 写。
               const state = result && PR_STATE_KEYS.indexOf(String(result.state || '')) >= 0
                 ? tr('sediment.prState.' + String(result.state)) : ''
               openPromptFallback(tr('sediment.primary.check'), prWriteFallbackText(
@@ -6799,9 +6857,9 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         return ''
       }
 
-      // 写本地文件被拒绝时该给哪一层指令：'file' = 文件/权限层拒绝（写台账、写配置），
+      // 写本地文件被拒绝时该给哪一层指令：'file' = 文件/权限层拒绝（写记录、写配置），
       // 'policy' = 会话档位或沙箱可写面的判断（命令在会话 shell 里通常能过）。
-      // 读坏台账也是 E_LEDGER，不能当作写失败去生成写指令。
+      // 记录损坏也是 E_LEDGER，不能当作写失败去生成写指令。
       function prWriteFailureKind(result) {
         const code = failureCode(result)
         if (code === 'E_PERM') return 'policy'
@@ -6809,8 +6867,9 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         const message = String((result && (result.message || (result.error && result.error.message))) || '')
         if (code === 'E_LEDGER') {
           if (result && result.write_failed === true) return 'file'
-          // 旧版脚本没有 write_failed 标记，按它当时的两句写失败原文认。
-          return /台账写不进去|配置写不进去|写锁不可用/.test(message) ? 'file' : ''
+          // 旧版脚本没有 write_failed 标记，按它当时的两句写失败原文认（旧版写「台账写不进去」，
+          // 新版写「记录写不进去」，两种都要认，否则新面板配旧检出时兜底指令不出现）。
+          return /台账写不进去|记录写不进去|配置写不进去|写锁不可用/.test(message) ? 'file' : ''
         }
         if (code !== 'E_INTERNAL') return ''
         // 面板与脚本版本错配：旧脚本把系统拒绝落成 E_INTERNAL 的裸异常。
@@ -6850,8 +6909,8 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         return lines.join('\n')
       }
 
-      // 台账 CAS 令牌跟着兜底命令走：面板手里有 sha 时带上，恢复动作不绕开 CAS。
-      // 写配置失败不带：那一路台账已经写过，旧令牌会先撞 E_CAS。
+      // 记录 CAS 令牌跟着兜底命令走：面板手里有 sha 时带上，恢复动作不绕开 CAS。
+      // 写配置失败不带：那一路记录已经写过，旧令牌会先撞 E_CAS。
       function ledgerCasArg() {
         const sha = ledgerSha()
         return sha ? ' --expect-sha256 ' + sha : ''
@@ -6940,7 +6999,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
             const codes = Array.from(new Set(failed.map((item) => String(item.error || 'unknown'))))
             const reason = codes.map(checkErrorText).filter(Boolean).join('、')
             const message = result && (result.message || (result.error && result.error.message))
-            // 部分失败是查询类问题、台账已经写进去了；整体写失败才给指令。
+            // 部分失败是查询类问题、记录已经写进去了；整体写失败才给指令。
             if (store.sessionId !== runSession) return
             const writeKind = !partial ? prWriteFailureKind(result) : ''
             if (writeKind) {
@@ -6971,7 +7030,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         }
       }
 
-      // 人工兜底：平台一直查不到时，按人确认写台账（source=manual）。只写本地台账，
+      // 人工兜底：平台一直查不到时，按人确认写记录（source=manual）。只写本地记录，
       // 下一次「查合入状态」仍以平台结果为准。
       async function markState(key, state) {
         const nextState = String(state || '')
@@ -6989,7 +7048,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
             const message = result && (result.message || (result.error && result.error.message))
             const writeKind = prWriteFailureKind(result)
             if (writeKind) {
-              // 手动改状态与查合入写同一份台账：写不进时也给指令，不让读者对着不可写的文件重试。
+              // 手动改状态与查合入写同一份记录：写不进时也给指令，不让读者对着不可写的文件重试。
               setManualOpen(false)
               openPromptFallback(tr('sediment.manualState'), prWriteFallbackText(
                 message,
@@ -7021,8 +7080,8 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         }
       }
 
-      // 反写台账：只对面板自己写过的动作成立。旧状态是写之前记下的，写入再走一次 CAS，
-      // 台账被别的进程改过就报冲突、不覆盖。撤销成功后回执改成「已恢复」，不再给撤销。
+      // 反写记录：只对面板自己写过的动作成立。旧状态是写之前记下的，写入再走一次 CAS，
+      // 记录被别的进程改过就报冲突、不覆盖。撤销成功后回执改成「已恢复」，不再给撤销。
       async function undoMark() {
         if (!receipt || receipt.kind !== 'write' || receipt.undone) return
         if (!canWrite) { flash(tr('write.disabled')); return }
@@ -7114,6 +7173,8 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
       // 不按固定顺序：否则选了一行 groom 就会把三行 PR 的主操作抢走。
       const selDiagRows = view === 'diagnosis' ? selRows : []
       const selDiagSed = selDiagRows.filter((item) => canStartSediment(item))
+      const selDiagSample = selDiagRows.filter((item) => item
+        && ['resolved', 'escalated', 'archived'].includes(item.status))
       const selDraftRows = view === 'sediment' ? selRows : []
       const selUndoRows = selDraftRows.filter((item) => item && item.undo && item.undo.available)
       const selKindRows = (kind) => selDraftRows.filter((item) => sedPrimaryKey(item) === kind)
@@ -7154,6 +7215,11 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
           else copySelList()
           return
         }
+        if (kind === 'sample') {
+          if (selDiagSample.length) fillDraft(sampleBatchDraft(selDiagSample))
+          else copySelList()
+          return
+        }
         if (kind === 'copy') { copySelList(); return }
         if (kind === 'invalid') { removeInvalidSelection(); return }
         if (kind === 'undo') {
@@ -7163,7 +7229,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         }
         if (kind === 'check') {
           if (staleBlocked) { flash(tr('sel.stale')); return }
-          // 按所选查会回写台账；只读档位下不生成整批指令冒充所选范围。
+          // 按所选查会回写记录；只读档位下不生成整批指令冒充所选范围。
           if (canWrite) checkAllPrs(selCheckRows)
           else flash(tr('sel.writeReadonly'))
           return
@@ -7181,7 +7247,9 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
       function runSelPrimary() {
         if (view === 'diagnosis') {
           if (staleBlocked && selDiagSed.length) { flash(tr('sel.stale')); return }
-          runSelAction(selDiagSed.length ? 'sediment' : 'copy')
+          if (selDiagSed.length) runSelAction('sediment')
+          else if (selDiagSample.length) runSelAction('sample')
+          else runSelAction('copy')
           return
         }
         if (!selPrimary) { copySelList(); return }
@@ -7190,9 +7258,9 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
 
       function selPrimaryLabel() {
         if (view === 'diagnosis') {
-          return selDiagSed.length
-            ? tr('sel.sedimentSelected', { n: selDiagSed.length })
-            : tr('sel.copyList')
+          if (selDiagSed.length) return tr('sel.sedimentSelected', { n: selDiagSed.length })
+          if (selDiagSample.length) return tr('sel.sampleSelected', { n: selDiagSample.length })
+          return tr('sel.copyList')
         }
         if (!selPrimary) return tr('sel.copyList')
         const n = selPrimary.rows.length
@@ -7207,6 +7275,9 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
       if (view === 'diagnosis') {
         if (selDiagSed.length) {
           batchMenuItems.push({ key: 'sediment', label: tr('sel.sedimentSelected', { n: selDiagSed.length }), run: () => runSelAction('sediment') })
+        }
+        if (selDiagSample.length) {
+          batchMenuItems.push({ key: 'sample', label: tr('sel.sampleSelected', { n: selDiagSample.length }), run: () => runSelAction('sample') })
         }
         batchMenuItems.push({ key: 'copy', label: tr('sel.copyList'), run: () => runSelAction('copy') })
       } else {
@@ -7279,7 +7350,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
           else flash(tr('sediment.prompt.empty'))
           return
         }
-        // 查合入不再生成指令：有写权限时直接查平台并回写台账，结果回到行里。
+        // 查合入不再生成指令：有写权限时直接查平台并回写记录，结果回到行里。
         if (sedBatchKind === 'check') {
           if (canWrite) checkAllPrs()
           else openPrompt('check', undefined, 'whole')
@@ -7759,7 +7830,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
             h('button', {
               key: 'check', type: 'button', className: 'scp-btn',
               disabled: prRowBusy,
-              // 只读档位不写台账，但可以生成查证指令；与批次条和 Enter 的行为一致。
+              // 只读档位不写记录，但可以生成查证指令；与批次条和 Enter 的行为一致。
               title: canWrite ? undefined : tr('sediment.check.readonly'),
               onClick: () => { if (canWrite) checkPr(sedPick.key); else openPrompt('check', undefined, 'single') },
             }, checkBusy === sedPick.key ? tr('sediment.refreshing') : tr('sediment.check')),
@@ -8052,7 +8123,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
               onClick: saveTarget,
             }, targetBusy ? tr('sediment.refreshing') : tr('sediment.target.save'))))) : null
 
-      // 人工兜底：平台一直查不到时，按人确认把 PR 状态写进本地台账（source=manual）。
+      // 人工兜底：平台一直查不到时，按人确认把 PR 状态写进本地记录（source=manual）。
       const manualModal = manualOpen && sedPick ? h('div', {
         className: 'scp-veil',
         onMouseDown: (event) => { if (event.target === event.currentTarget) setManualOpen(false) },

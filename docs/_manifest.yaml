@@ -40,7 +40,7 @@ layers:
     when: 你要判断某个设计/改动是否合规，或要挑战一条既有规则时
   - id: mechanism
     title: 演进机制（改机制本身才读；日常不必读）
-    when: 你要改演进/评测/编排机制本身时——日常只读 docs/mechanism/rsi-mechanism.md 一篇，论证层在 docs/mechanism/
+    when: 你要改演进/评测/编排机制本身时——日常只读 docs/mechanism/evolution-mechanism.md 一篇，论证层在 docs/mechanism/
   - id: guide
     title: 操作指南（用到那个环节时才读）
     when: 你要搭新部署、装环境（Windows skills 使能）、跑评测、看指标、走 git 门控、或做导入时
@@ -76,16 +76,10 @@ docs:
   - path: docs/spec/terminology.md
     layer: spec
     purpose: 内部行话、易混词与禁用词：禁用词改写、五个英文词的一译一义、六个多义词按语境改；业界通用词不进表
-  - path: docs/evolution.md
-    layer: mechanism
-    purpose: "旧链接入口（保留以免旧链接失效）：内容已并入 mechanism/rsi-mechanism.md，本文只是一页指路，不要在此续写"
   - path: docs/mechanism/evolution-config.md
     layer: mechanism
-    purpose: 自演进配置的唯一入口：sleuth.config.yaml 的角色、policy、profile、store、sync、pipeline 组合与信号/RSI/EV 边界
-  - path: docs/mechanism/rsi-acceptance.md
-    layer: mechanism
-    purpose: RSI 真实数据验收记录：样本、候选、A/B gate、full flow、store 缺口与插件验证结论
-  - path: docs/mechanism/rsi-mechanism.md
+    purpose: 自演进配置的唯一入口：sleuth.config.yaml 的角色、policy、profile、store、sync、pipeline 组合与信号/实验/EV 边界
+  - path: docs/mechanism/evolution-mechanism.md
     layer: mechanism
     purpose: "机制技术入口：目标、三条环路、一轮演进、角色、人工介入等级、八篇文档地图"
   - path: docs/mechanism/evaluation.md
@@ -113,6 +107,9 @@ docs:
   - path: docs/guide/evolution-user-guide.md
     layer: guide
     purpose: 使用者侧：能说什么、一句话后发生什么、怎么读进度
+  - path: docs/guide/algorithm-recipes.md
+    layer: guide
+    purpose: 搜索算法 recipe：怎么选、怎么调参数、怎么复制新增，以及参数注释所在处
   - path: docs/guide/eval.md
     layer: guide
     purpose: 改 skill 前后跑什么（门禁分级）、对照集封存与已冻结的判据
@@ -122,6 +119,9 @@ docs:
   - path: docs/guide/git-workflow.md
     layer: guide
     purpose: 审核、门控、合入与多人协作的落地（含评审把手）
+  - path: docs/guide/scripts.md
+    layer: guide
+    purpose: 脚本层：入口与库的区分、共享模块、命令/路径约定、环境变量与加脚本检查单
   - path: docs/guide/knowledge-acquisition.md
     layer: guide
     purpose: 知识获取的三种起步形态、稀疏拉取白名单，以及部署形态与目录归属的入口
@@ -153,7 +153,7 @@ docs:
 skills:
   - name: ask
     scope: 日常问答
-    note: 一句话能问完的问题直接答（码、变量值、某类怎么定位、术语、库里有吗），症状定位转 diagnose
+    note: 一句话能问完的问题直接答（码、变量值、MAC/SN 这类对象词、某类怎么定位、术语、库里有吗），症状定位转 diagnose
   - name: diagnose
     scope: 日常诊断
   - name: resume-diagnosis
@@ -177,6 +177,9 @@ skills:
     scope: 维护与演进
   - name: self-evolve
     scope: 维护与演进
+  - name: evolve-drive
+    scope: 维护与演进
+    note: 搜索循环与组合实验驱动器，需能起 subagent 的会话
   - name: evolve-check
     scope: 维护与演进
     note: 内部协议，由内容流程收尾自动转接，不单独调用

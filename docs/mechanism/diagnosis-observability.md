@@ -2,7 +2,7 @@
 
 诊断在本机跑，记录也留在本机；只有汇总后的读数会提交进仓库，下文把这件事叫上仓。本文说明一次诊断产出哪些文件与字段、这些记录怎么攒成可以提交的形式，以及在多人、多 worktree、多次回报的条件下怎么不出冲突。
 
-读者是要改轨迹字段、上仓脚本、面板或知识整理流程的人。前置有三件：诊断六步各写什么，见 [diagnosis-trace.md](../../skills/diagnose/references/diagnosis-trace.md)；指标怎么算，见 [metrics.md](../guide/metrics.md)；机制怎么演化，见 [rsi-mechanism.md](rsi-mechanism.md)。只想拿到一次诊断结论的工程师不必读。
+读者是要改轨迹字段、上仓脚本、面板或知识整理流程的人。前置有三件：诊断六步各写什么，见 [diagnosis-trace.md](../../skills/diagnose/references/diagnosis-trace.md)；指标怎么算，见 [metrics.md](../guide/metrics.md)；机制怎么演化，见 [evolution-mechanism.md](evolution-mechanism.md)。只想拿到一次诊断结论的工程师不必读。
 
 取舍与被否决的方案在 [ADR-0011](../adr/0011-diagnosis-observability-data-plane.md)。
 
@@ -12,9 +12,17 @@
 
 这套记录回答五个问题：一次诊断产出什么数据与产物；本机跑了十次诊断怎么变成仓库里的一份读数；观测数据与案例库、先验库是否解耦；多人提 PR 时同一条案例的读数变化会不会撞车；工程师回报「解决」或「没解决」时读数能不能跟着更新。
 
-设计时有五个缺口，每条都能在本机复算：轨迹里有事件但没有脚本汇总成一次诊断的成本与用到的知识；汇总只到条目级一处；十个指标有产出、在字段白名单里，8 期期文件一次都没写过；归因比读错键（读端只读 `verdict`，生产端写 `attribution_kind`），恒为 0；三期现场快照的反馈捕获都是 0，误诊率与归因比因此没有分母。保留它们是为了让后来的人知道这套机制为什么长这样。
+设计时有五个缺口，每条都能在本机复算：
 
-本文不解决四件事：诊断流程内部的执行规则在 `skills/diagnose/` 正文里；检索不上向量库（[ADR-0002](../adr/0002-retrieval-no-rag-lightweight-index.md)）；判据数值（阈值与可解读性下限）只有人能改；读数不做跨部署合并。
+- 轨迹里有事件，但没有脚本汇总成一次诊断的成本与用到的知识；
+- 汇总只到条目级一处；
+- 十个指标有产出、在字段白名单里，8 期期文件一次都没写过；
+- 归因比读错键：读端只读 `verdict`，生产端写 `attribution_kind`，读数恒为 0；
+- 三期现场快照的反馈捕获都是 0，误诊率与归因比因此没有分母。
+
+保留这些记录是为了说明这套机制为什么这样设计。
+
+本文不解决四件事：诊断流程内部的执行规则在 `skills/diagnose/` 正文里；检索不上向量库（[ADR-0002](../adr/0002-retrieval-no-rag-lightweight-index.md)）；阈值与可解读性下限只有人能改；读数的逐会话明细不做跨部署合并（跨部署只走 3.3.1 的现场读数）。
 
 ## 2 最小可执行模型
 
@@ -25,6 +33,7 @@
 | 一次诊断 | 这次诊断的路由、行为、成本、结局、碰到的知识条目（下文叫触达），以及逐次工具调用与账单 | `session_id` | 收尾时由脚本从轨迹与会话日志汇总 | 否，含客户现场信息 |
 | 条目使用记录 | 某个案例或先验在一期内的使用增量 | 条目 id 与运行号 | 知识整理时由脚本追加 | 是 |
 | 期 | 一个部署在一期内的全部读数 | 期号，一期一个文件 | 组装脚本产出，维护者复核分母 | 是 |
+| 现场读数 | 一台部署截至某刻的诊断侧聚合（比率与分母，不带 id） | 部署标识与时间戳 | 知识整理收尾时由 `scripts/metrics_field.py` 产出 | 是 |
 
 ```mermaid
 flowchart LR
@@ -34,13 +43,16 @@ flowchart LR
     PF -->|"聚合"| EA["metrics/entry-activity/&lt;部署&gt;.yaml<br/>生成物"]
     EP -->|"周界那一次"| TD["metrics/timeline.d/&lt;期号&gt;.yaml<br/>源，进 git"]
     TD -->|"合并"| TI["metrics/timeline.yaml<br/>生成物"]
+    TR -->|"知识整理收尾"| FD["metrics/field.d/&lt;部署&gt;-&lt;时间&gt;.yaml<br/>源，进 git"]
+    FD -->|"每台取最新、按周相加"| FI["metrics/field.yaml<br/>生成物"]
     EA -->|"本期增量"| V["累计读数的面板"]
     TI -->|"趋势与体检"| V
+    FI -->|"现场趋势"| V
 ```
 
 图例：每个节点标了它的数据与归属；「知识整理时汇总」是一个动作，不是第四层记录。
 
-这张图里值得注意的地方：一次诊断的记录是派生出来的，不落轨迹；条目使用记录与本期读数分两种粒度写——前者每次运行增长，后者按周看趋势。
+图里有三条边界：一次诊断的记录是派生出来的，不落轨迹；条目使用记录与本期读数分两种粒度写，前者每次运行增长，后者按周看趋势；现场读数只带聚合值，session 明细留在本机。
 
 ## 3 完整机制
 
@@ -123,17 +135,17 @@ flowchart LR
 |---|---|---|---|
 | 触发 | 维护者每周跑，一天多次也行 | 知识整理收尾自动跑 | 人显式要求 |
 | 做什么 | 按规则处理：升格、结算、汇总、算分、复审与退休、索引与本期读数（判据是规则与记录，不需要假设） | 读本轮数据对照触发条件表，判断有没有机制面信号 | 跨轮聚合观察，提出并执行机制改动（判据是假设加前后对照） |
-| 产出 | 案例变更、条目使用记录与本期读数 | 只写信号台账，不直接改机制 | 分诊候选；RSI 只有显式选择后才执行 |
-| 进哪个 PR | PR 1：知识变更 | 不直接进 PR | PR 2：确定性修复 / RSI accept / 高风险改动 |
+| 产出 | 案例变更、条目使用记录与本期读数 | 只写信号记录，不直接改机制 | 分诊候选；实验只有显式选择后才执行 |
+| 进哪个 PR | PR 1：知识变更 | 不直接进 PR | PR 2：确定性修复 / 实验判定 / 高风险改动 |
 | 并行度 | 一个主 agent 顺序跑完，改的是同一批文件 | 轻量，同会话或另起都行 | 卡之间可并行，撞同一批文件的串行 |
 
 不合并的理由有三条：判据不同、失败代价不同（知识错了能退休与 revert，机制错了影响之后每一次诊断）、节律不同。因此不在知识整理里跑实验，两个 PR 也不合并——模板、评审人与回退粒度都不同。
 
-一次知识整理内部的顺序固定为七步（处理 inbox、结算现场回报、外部对照结算、汇总本机记录、算分、复审与退休、索引重建、周界组装本期读数）。第 3 步写条目使用记录，第 6 步写索引生成物，第 7 步写期文件；每步的入口与产物见 [operations.md](operations.md) 3.5。
+一次知识整理内部的顺序固定：处理 inbox、结算现场回报、外部对照结算、汇总本机记录、算分、复审与退休、索引重建、周界组装本期读数与现场读数。结算与汇总写条目使用记录，索引重建写生成物，期文件与现场读数在收尾那一次产出；每步的入口与产物见 [operations.md](operations.md) 3.5。
 
 ### 3.3 记录与生成物
 
-条目使用记录与本期读数分开放，因为粒度不同。`metrics/` 下有五份文件，两份是源、两份是生成物、一份是判据：
+条目使用记录、本期读数与现场读数分开放，因为粒度与归属不同。`metrics/` 下的文件分三类：源、生成物、判据：
 
 | 文件 | 角色 | 谁写 | 进 git | 谁读 |
 |---|---|---|---|---|
@@ -141,6 +153,8 @@ flowchart LR
 | `metrics/timeline.d/<期号>.yaml` | 源：本期读数，一周一期 | 组装脚本产出，维护者复核分母 | 是 | 聚合脚本 |
 | `metrics/entry-activity/<deployment>.yaml` | 生成物：本部署按 id 汇总 | `scripts/build_entry_activity.py` | 是 | 面板、知识整理 |
 | `metrics/timeline.yaml` | 生成物：全部期文件合成一条时间线 | `scripts/build_timeline.py` | 是 | 面板、体检器、演进看板 |
+| `metrics/field.d/<部署>-<时间>.yaml` | 源：现场读数，一台部署一次一份全量累计快照 | `scripts/metrics_field.py --apply` | 是 | 聚合脚本 |
+| `metrics/field.yaml` | 生成物：各部署最新快照按周累计 | `scripts/build_field.py` | 是 | 面板、体检器 |
 | `metrics/gates.yaml` | 判据数值，不是指标 | 人 | 是 | 体检器（`scripts/metrics_health.py`） |
 
 记录必须一行一条。`merge=union` 是行级合并：嵌套结构里两人在同一处各插一段，会拼出非法 YAML。所以源文件压成一行一条自包含的记录，每行带 `run`、`kind` 与 `id`：
@@ -151,15 +165,34 @@ flowchart LR
 - {run: 2026-10-16-0920, deployment: local-a2, kind: tool, id: grep, calls: 41, p50_ms: 900, p90_ms: 9200, errors: 2, timeouts: 1}
 ```
 
-**一个 `run` = 一次脚本运行**，不是一次知识整理：汇总与结算各印自己的时间戳，所以同一个 case 在同一轮整理里可能有两行、字段互补。聚合按 id 求和，不按行取最后一条；行的唯一键 `(run, kind, id)` 由校验脚本判重。`run` 与期号无关：记录在每次运行写，期文件在周界那一次的第 7 步才写。唯一的例外是搬运行，它的 `run` 写 `baseline-<日期>`。
+误诊归因不写进行：它从 trace 现算（`scripts/trace_metrics.py` 的 `session_attribution`），误诊对象取 `feedback` 的 case（不是 hit），按 session 取最后一条非 `fix_basis` 结论；报告的 `unattributed` 由 `misdiagnosed - case_error - execution_error` 派生。晚到的归因在下一次上报时生效，不需要回写行。
 
-**计数键全部写出（含 0）**：行是自包含的，缺键与 0 两种写法要求读端各判一次，而判错的那一次是静默的。唯一的例外是 `purpose`：它是五键的小映射，只写非零项。
+`run` 指一次脚本运行，不是一次知识整理：汇总与结算各印自己的时间戳，所以同一个 case 在同一轮整理里可能有两行、字段互补。聚合按 id 求和，不按行取最后一条；行的唯一键 `(run, kind, id)` 由校验脚本判重。`run` 与期号无关：记录在每次运行写，期文件在周界那一次的第 7 步才写。例外是搬运行，它的 `run` 写 `baseline-<日期>`。
+
+**计数键全部写出（含 0）**：行是自包含的，缺键与 0 两种写法要求读端各判一次，而判错的那一次是静默的。例外是 `purpose`：它是五键的小映射，只写非零项。
 
 读端读的是生成物，一个部署一份，文件内按 id 汇总，并保留每个 id 最近几次运行的结果，供面板显示本期增量与「连续未解决」。每条行都带 `week`：`run` 与它所在的周文件可以不同（跨周界那一次运行），所以周必须写出来，不能由读端按 `run` 推。
 
 两份生成物进 git、也进 PR，但由脚本重建，人不手改。理由有三条：读端只有一个入口，不必知道源分了几个文件；源可以换形状而不改读端；合并时重跑一次重建命令就够。
 
-读数的部署边界：记录里带 `deployment`，汇总按它分组，一个部署出一份生成物，两个部署各自重建、互不覆盖；面板只读本部署那一份。`deployment` 优先取环境变量 `ASCEND_SLEUTH_DEPLOYMENT`，其次取主检出的目录名；同一克隆的所有 worktree 得到同一个值，不取当前 worktree 的目录名。
+读数的部署边界：记录里带 `deployment`，汇总按它分组，一个部署出一份生成物，两个部署各自重建、互不覆盖；面板只读本部署那一份。`deployment` 优先取环境变量 `ASCEND_SLEUTH_DEPLOYMENT`，其次取用户配置 `~/.config/ascend-sleuth/deployment-id`（首次写入时生成；旧 `.local/deployment-id` 只读并迁移），再次取 `sleuth.config.yaml` 的 `deployment.name`，再退回旧 `.local/deployment-id`，最后是主检出目录名；同一克隆的所有 worktree 得到同一个值，不取当前 worktree 的目录名。
+
+本机运行行（`kind: case` / `ref` / `tool`）不进 PR：它们是这台机器的诊断数据，与所改内容无关。跨部署的比率走 3.3.1 的现场读数，不走这些行。
+
+### 3.3.1 现场读数（跨部署）
+
+中心仓（接收各部署上报的仓库）要回答"命中率、误诊率、路由准确率在真实使用里是什么样"，这三个数只有跑了诊断的机器算得出来。本机运行行不进 PR，所以另开一条通道：每台部署在知识整理收尾时产一份聚合报告，随 PR 提交。
+
+- **标识**：用户配置 `~/.config/ascend-sleuth/deployment-id`（Windows 用 `%APPDATA%`）首次写入时生成，形如 `ascend-sleuth-1a2b3c4d`；环境变量 `ASCEND_SLEUTH_DEPLOYMENT` 与 `sleuth.config.yaml` 的 `deployment.name` 可覆盖。旧 `.local/deployment-id` 只读并自动迁移到用户配置，重 clone 不换标识。
+- **产出**：`python3 scripts/metrics_field.py --apply` 写 `metrics/field.d/<部署>-<YYYYMMDD-HHMM>.yaml`。每份是**截至此刻的全量累计**，不是增量：现场回报常在诊断收尾之后才到，增量口径会让这些结论永远进不了聚合。
+- **内容**：聚合段只带白名单字段（`sessions_total`、`tier2_hit`、`routed_accuracy`、`misdiagnosis_rate`、`by_category_hit`、`feedback_capture`、`trace_completeness`、`triage_miss_classes`、`stop_reasons`）；另有可选的 `entries` / `references` 两段，只收**有坏结局的条目**（case `misdiagnosed > 0`、reference `fix_basis > 0`），带分母、归因拆分与 `last_bad_week`。带 session id 的字段一律留在本机。
+- **本机状态**：`.local/field-state.json` 按 session 保存指标与归因。晚到的回报与归因改同一 session 的结论；`traces/` 被清理不丢历史。
+- **聚合**：`python3 scripts/build_field.py` 每台部署取最新一份，按周把各部署的计数相加（比率按 `ok` / `total` 加权），写 `metrics/field.yaml`。趋势点是累计口径，不是当周增量。
+- **部署集合**：来自报告本身；没有登记表，也没有预期集合。报告带 `deployment`，中心按它分组求和，不要求预先登记。
+- **缺数据可见（弱化）**：`scripts/metrics_health.py` 只报「已有报告的部署最近一份超过全局阈值」与「一份现场报告都没有」，只出 warn；从没交过的部署不可见。逐部署明细只在 CLI 输出里，面板不显示。判据数值在 `metrics/gates.yaml` 的 `field:` 段。
+- **条目复审**：中心按 id 跨部署求和，只出合计、不出按部署的条目明细；面板只显示团队合计与覆盖计数，不列每台部署的 id 或指标；`case_error` 进待复审 case，`execution_error` 单列线索，reference 的 `fix_basis` 只给次数、不算率；列表按 `gates.yaml` 的 `review_window_days` 取近期，累计计数保留；不自动退休。
+
+读完数的边界：`metrics/timeline.yaml` 仍是中心仓自己的事实快照，现场系列是独立一条，两者不相加。fork 的现场数据留在 fork，不随上游合并。设计与取舍见 [ADR-0013](../adr/0013-field-metrics-reporting.md)。
 
 ### 3.4 与知识库解耦
 
@@ -207,6 +240,8 @@ flowchart LR
 | 指标 | 读它的人、决定 | 读数为坏时的下一步 | 分母与覆盖 | 强度 | 现状 |
 |---|---|---|---|---|---|
 | 路由准确率、候选召回与命中位次 | 维护者，改 triage 词法、补案例或改排序键 | 看漏检类别与漏检样本落在哪个格子 | 已判定路由的会话、有预期答案的回放样本 | 确定性 | 已落地 |
+| 跨部署现场读数（命中率、误诊率、路由准确率） | 维护者，判真实使用里的效果与哪台部署超期未上报 | 找超期部署补上报；比率变差先看分母与平台、类别分布 | 各部署现场报告的全量累计（按部署分组、按周相加） | 确定性 | 已落地（`metrics/field.yaml`） |
+| 条目级坏结局（case 归因 / reference `fix_basis`） | 维护者，复审条目 | 按 `review_window_days` 取近期；`case_error` 改 case，`execution_error` 改 skill 或流程，reference 只作线索 | 有坏结局的条目，分母是 `resolved + misdiagnosed` | 确定性（本机脚本） | 已落地（`metrics/field.yaml` 的 `entries` / `references`） |
 | 降级路径使用与挽救、先验读取三态 | 维护者与词条作者，判是覆盖缺口还是要新先验 | 缺口补案例，流程问题改正文；按三态分流 | 全部诊断会话、走先验读取步骤的会话 | 确定性 | 已落地 |
 | 漏检类别 | 维护者，补词法或挪类别 | 按类别补 triage 词 | 未路由命中的会话 | 确定性 | 蓝图：字段已有产出，指标无位置 |
 | 步数、分步成本与单次诊断成本 | skill 维护者与维护者，改哪一步、裁最贵的步骤、比较哪类问题贵 | 出现最多又不推进的动作优先改；定位最贵步骤看能否合并或跳过 | 全部诊断会话、有会话日志且轨迹带 `ts` 的会话 | 确定性（单次成本是下限） | 已落地 |
@@ -254,6 +289,7 @@ flowchart LR
 | 不可解读 | 哪些读数因为缺少分母读不了，缺的是哪个分母；样本不足的按「小样本」标出 |
 | 需处理 | 有几项待处理，判据评估到哪一步 |
 | 条目使用 | 本期增量与跨期累计两张榜；每条显示 id、条目标题与计数；累计榜另有「最后」一列 |
+| 现场读数 | 各部署的负责人、上次上报与按周累计的命中、误诊、路由；比率缺分母写「缺分母」；生成物读不到只给缺件卡与重建命令（`python3 scripts/build_field.py`） |
 | 长期零选中 | 本期与跨期都没有被选中的案例条目数，以及「不据此退休」这一条；过程动作成本按动作占比给 |
 | 变差的读数 | 每条给出读数、阈值或对照，以及一条动作 |
 | 本期该做 | 三到五条，每条对应上面的一个动作 |
@@ -271,6 +307,7 @@ flowchart LR
 | 记录文件被手改、或某行的 `run` 落在文件名之外的周 | 手改：删掉被改的行，用同一批本机记录重跑该 `run` 的汇总；`run` 越界：`--check` 报出并按文件名归周 |
 | 跨时区部署、面板读不到生成物 | 按写入机器的本地 ISO 周归周、按 `deployment` 分组；读不到时显示缺哪个生成物与重建命令，不回退自行求和 |
 | 在 worktree 里跑整理、没有 git 环境 | 共享件锚回主检出；没有 git 时路径退回检出内并标出，不产出空指标 |
+| 本机清理了 `traces/` | 现场读数按 `.local/field-state.json` 的 session 历史累计，不缩水 |
 | 两个 worktree 同时写一期 | 期号冲突按现有后缀机制处理，不同期落在不同文件 |
 | 结论由来源会话自证或 agent 判定 | 强度档写进数据，面板标明「自证」，不与确定性读数同权 |
 | 观察窗没有回报 | 标存疑加提醒人；正式降级状态是待实现设计（[records.md](records.md)） |
@@ -286,6 +323,7 @@ flowchart LR
 - 历史累计值的搬运：`scripts/migrate_confidence_baseline.py`，`confidence` 块已从全库案例删除。
 - 算分与索引：`scripts/score_entries.py`；分数只落在 `knowledge/_index.yaml` 与 `knowledge/_index/*.list`。
 - 期文件组装、体检、字段白名单与生成物重建：`scripts/metrics_snapshot.py`、`scripts/metrics_health.py`、`scripts/build_timeline.py`、`scripts/verify_metrics.py`。
+- 现场读数（跨部署）：`scripts/metrics_field.py`、`metrics/field.d/`、`scripts/build_field.py`、`metrics/field.yaml`。
 - 指标强度档、读入账与外部对照：`metrics/gates.yaml` 的 `metric_strength` 段、`scripts/index_read_cost.py`、`scripts/verify_upstream_outcomes.py`。
 - 会话账单与本地件路径：`node scripts/session_cost.mjs --all`、`scripts/exec_log_path.py`、`python3 scripts/shared_dir.py`。
 
@@ -327,7 +365,7 @@ flowchart LR
 
 ## 7 外部参考
 
-适用性判断与全表见 [rsi-mechanism.md](rsi-mechanism.md)。与本文直接相关的三条：
+适用性判断与全表见 [evolution-mechanism.md](evolution-mechanism.md)。与本文直接相关的三条：
 
 - Dream-RSI（arXiv 2609.14858）：历史树离线重放、策略须可重算；把历史抽象成洞见注入提示词不如不注入。3.6 只做机械化那一半的依据。
 - Library Drift（arXiv 2605.19576）：不维护的知识库会漂移到注入反而更差，过早退休同样有害。累计面板不把零选中读成没用的依据。

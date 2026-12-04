@@ -2,7 +2,7 @@
 
 评估要回答一件事：一次改动是否让诊断、沉淀或提炼变好了，凭什么这么说。答案是同一批样本上的改前、改后对照，加上一条能复现的命令。
 
-读者是要改判据、扩样本、改 rubric，或要查一次判定怎么出来的人。前置是 [rsi-mechanism.md](rsi-mechanism.md)（机制入口）与 [records.md](records.md)（样本、执行、结论的字段）。只想知道系统整体在做什么的人不必读本文。
+读者是要改判据、扩样本、改 rubric，或要查一次判定怎么出来的人。前置是 [evolution-mechanism.md](evolution-mechanism.md)（机制入口）与 [records.md](records.md)（样本、执行、结论的字段）。只想知道系统整体在做什么的人不必读本文。
 
 范围：评估对象、评估集的构建与分层、rubric、判定、成本、版本，以及评估台（`scripts/eval_arena.py`）的池与结论。不含记录的存储与接口（[records.md](records.md)）、运行节奏（[operations.md](operations.md)）、诊断侧的字段（[diagnosis-observability.md](diagnosis-observability.md)）。
 
@@ -26,6 +26,55 @@
 - 版本（versions）：让一次执行与一次结论可复现的坐标。
 
 命令链只有三条：`--build-pool` 从校准集派生池，`--stats` 出分与逐条判决向量，`--gate` 做配对比较并写影响记录。读完本节就该知道池分几类、判定池与回归池怎么分；后面每一节不引入本节没出现过的构件名。
+
+### 2.1 在线评估与离线评估
+
+在线评估读现场：诊断、内容流程、现场反馈产生 trace、成本与使用记录。它没有固定样本，答案也不一定可得；用途是发现信号、看趋势、找覆盖缺口，不能直接判 `accept`。
+
+离线评估读固定评估池：样本有来源、有 `expected` 或 rubric，基线与候选在同一批样本上跑。它产出 conclusion，可决定 accept / insufficient / reject；test 集只用于终判。
+
+| 维度 | 在线评估 | 离线评估 |
+|---|---|---|
+| 数据 | 本地 trace、现场反馈、entry activity、timeline | `eval/core`、field 候选、issue 回放、golden、holdout |
+| 触发 | 每次诊断或内容流程 | 维护者发起 experiment / replay / stage |
+| 答案 | 多数没有，只有现场回报 | 必须有 `expected` 或 rubric |
+| 用途 | 发现信号、监控、补样候选 | 判定、回归、终判 |
+| 结论 | 只记读数与信号，不判 accept | conclusion 四值 |
+| 入口 | `diagnose`、`evolve-check`、`self-evolve` 归类与候选 | `experiment flow`、`pilot`、`stage`、`eval_arena`、`s2_replay` |
+
+`self-evolve` 是跨轮观测与候选入口，不是离线评估。这里的“分诊”只指归类、排优先级、产出候选，不执行实验、不写 conclusion。真正跑对照的是 `experiment flow`、`pilot`、`stage`、`eval_arena` 或 `s2_replay`。
+
+在线到离线只走一条晋升路径：现场 trace 或 issue 先成为候选样本（`sample new --from trace`、`sample import-s2`、`eval-ingest`），补来源、脱敏、`expected` 或 rubric，经维护者复核后才进入评估池。没有复核的现场数据不能直接当评估样本，也不能用评估集的答案反写改动。
+
+```mermaid
+flowchart LR
+  subgraph ONLINE["在线：现场"]
+    DX["诊断 / 内容流程"] --> TR["本地 trace"]
+    TR --> FB["现场反馈 / entry activity"]
+    FB --> MET["metrics / timeline"]
+    MET --> SE["self-evolve 归类与候选"]
+  end
+  subgraph OFFLINE["离线：判定"]
+    ISS["issue / eval-ingest"] --> CAND["候选样本"]
+    CAND --> REV{"维护者复核"}
+    REV --> POOL["field / core 评估池"]
+    POOL --> EXP["experiment / replay / stage"]
+    EXP --> CONC["conclusion"]
+  end
+  SE -->|"候选 / 信号"| CAND
+  TR -->|"sample new --from trace"| CAND
+  CONC --> PR["PR"]
+  ONLINE -.->|"只晋升派生件，不搬原始 trace"| OFFLINE
+```
+
+这张图里两条边界：
+
+- 在线只产出信号与候选，不产出 conclusion；离线只消费复核后的样本，不直接读原始 trace。
+- `self-evolve` 在在线侧归类，不在离线侧判定；把 `self-evolve` 当离线评估入口会绕开样本复核与答案隔离。
+
+当前实现没有自动把在线 trace 晋升成共享样本；晋升由人触发、脚本校验。这是有意的数据边界，不是链路遗漏。若要让在线闭环自动补样，需要先解决脱敏、答案确认与本地数据出域的治理问题。
+
+行为质量的 conclusion 写在本地 `.s2-replay`，PR 内看不到；评审只能看改动与卡，不能只凭 PR 复核 conclusion。合并到离线判断前，结论要先绑定到卡或另行导出。
 
 ## 3 完整机制
 
@@ -102,6 +151,31 @@ flowchart TD
 
 - holdout 隔离是硬检查：`ingest-issues`、`import-s2`、`sample new/review/promote` 会按 `eval/holdout.yaml` 的 fixture issue 号拒绝或跳过；holdout 样本不进入候选池、不参与演进。`source_id`、`list_issues`、`fetch_issue`。GitHub 是默认实现；`local` 读本地 JSON/YAML 导出（含 body），用 `--source local --cache <path>`。新增 GitCode 等源只实现这个 Protocol 并登记进 `registry.py`，过滤、建候选、state 仍走同一条管线；`source_id` 是 state 分区键，也是候选 `source` 的前缀。
 
+#### 3.3.2 评估集怎么被使用
+
+评估集不是一个自动跑的后台任务；它是一组 active 样本，由维护者按用途选择命令。
+
+评估有两种执行方式，认证与运行环境不同：
+
+| 执行方式 | 运行环境 | 入口 | 认证 |
+|---|---|---|---|
+| 会话内 | DSH Desktop（桌面会话应用） | 子代理（subagent）写 trace，judge 走 `judge.subagent` | 不需要 |
+| 外部进程 | 终端、服务器或无人值守批处理 | 实验用 `experiment flow --runner-command`，test/regression 用 `stage run`；参考适配器（adapter）是 `python3 scripts/agent_adapter.py --agent dsh` | 参考适配器的 `dsh` 分支要 `DEEPSEEK_API_KEY`，或设 `SLEUTH_DSH_ALLOW_STORED=1` 复用已存凭据 |
+
+外部进程的认证预检只在 `agent_adapter.py` 的 `dsh` 分支；`stage judge` 调用的 `judge_adapter.py` 没有这条检查：认证失败落在 `dsh` 的 stderr 里，`judge_adapter.py` 把它包成 `JudgeError`。
+
+`stage run` 只接受外部命令：`--output` 与 `--command` 必填，`--command` 收 JSON 数组，没有会话内模式。外部进程这条路径当前没有接进本仓的 CI 或定时任务；无人值守要在服务器或 CI 里自己加一步（workflow 步骤或定时器）。
+
+| 样本 | 用途 | 入口 |
+|---|---|---|
+| active/field 的 evaluation 样本 | 行为质量对照 | `experiment flow` 的 `--samples`，或 `pilot prepare --samples` 后接 runner / judge / `pilot decide` |
+| active/core 的 test 样本 | 终判 | `stage plan --stage test` → `stage run` → `stage judge` → `stage report` |
+| active/core 的 regression 样本 | 不回归 | `stage plan --stage regression` → `stage run` → `stage judge` → `stage report` |
+| `eval/s2` 校准集 | issue 回放与门控 | `s2_replay` 或 `eval_arena --build-pool/--stats/--gate` |
+| golden / holdout | 回归与封存对照 | `eval_scorecard.py`、`holdout.py` |
+
+知识库里的 case 不是评估样本。case 要变成样本，走 `sample new --from postmortem --case <path>`；诊断 trace 走 `sample new --from trace`；issue 走 `eval-ingest` / `sample ingest-issues`。它们都先产生 candidate，补 `expected`、脱敏并 `review` 后才成为 active/field；只有 `active/evaluation` 才能进 experiment，`test` 只从 core 抽。
+
 诊断标注由 agent 预标、维护者抽检，抽检覆盖每周新增样本的两成或两条，取大。case 与 reference 先做 10–20 条双标与裁决，再定 rubric 阈值。trace 先全审 10 条，再抽检。自动标注只做提名，不能直接当答案。
 
 维护方式分两层，判定时分开报告，不混算：
@@ -113,7 +187,9 @@ flowchart TD
 
 总判定样本 = core 测试集 4 + field 评估集 9/26/46，即 13/30/50；13 = 9 + 4，30 = 26 + 4，50 = 46 + 4。core 回归集单独算，不进这个总数。
 
-`stratum` 是 case 子类型，不等于 `object_type`：它来自样本 `expected.namespace/category`，例如 `inference/vllm-ascend/interrupt`、`training/verl/precision`；可选加 `fault_class`（hardware / software / coupled / unknown）。`samples.strata` 配每层 test 目标；`split-test` 按目标层抽，目标之和不能超过 test 总数，剩余名额再从其他样本补。`run`/`brief` 按 stratum 报 field 评估、core test 与缺口。issue label 不是类型真值；维护者补 `expected` 后才产生 stratum。
+`stratum` 是 case 子类型，不等于 `object_type`：它来自样本 `expected.namespace/category`，例如 `inference/vllm-ascend/interrupt`、`training/verl/precision`；可选加 `fault_class`（hardware / software / coupled / unknown）。
+
+`samples.strata` 配每层 test 目标；`split-test` 按目标层抽，目标之和不能超过 test 总数，剩余名额再从其他样本补。`run`/`brief` 按 stratum 报 field 评估、core test 与缺口。issue label 不是类型真值；维护者补 `expected` 后才产生 stratum。
 
 ### 3.4 规模与刷新
 
@@ -193,7 +269,9 @@ $$
 | `reject` | 主指标变差、约束或硬约束不通过、或成本超预算且主指标没有提升 | 回滚或关闭 |
 | `unknown` | 数据不全、版本不一致、评审不可用 | 记待办，不猜 |
 
-接受是评估结果，合入由授权等级决定（[rsi-mechanism.md](rsi-mechanism.md)）。效率类改动把主指标换成成本指标：主指标变好、质量非劣、G 通过即接受。
+缺数据不是失败：没有 field 样本、外部 trace 或 `impact.yaml` 时，回归冒烟可以跑，质量判定停在小池并记 `insufficient`；体检器把数据缺口记 `unknown`，不盖住已经能动作的违反。反过来，低样本量也不能用 `exploratory` 提升成 `accept`。
+
+接受是评估结果，合入由授权等级决定（[evolution-mechanism.md](evolution-mechanism.md)）。效率类改动把主指标换成成本指标：主指标变好、质量非劣、G 通过即接受。
 
 v1 已能按策略直接判一次二元配对：`python3 scripts/evolve.py judge --b <候选独家命中> --c <基线独家命中> --n <配对样本数>`，可选带成本；阈值读 `sleuth.config.yaml 的 evolution.policy`，加 `--record` 时结论追加进 `.s2-replay/evolve/conclusions.jsonl`。
 
@@ -203,7 +281,9 @@ judge 本身也要校准：同一批样本让两个独立评分员各打 0/1，�
 
 成本是次要指标，参与预算与只看成本的接受，不单独决定主指标的胜负。成本是向量，至少记 tokens、工具调用（知识、源码、网页、命令分开）、工具耗时、交互轮次、纠偏次数、墙钟与人工时间；按常规、复杂与大日志、跨机场景切片，复杂场景单独定预算。
 
-tokens 分 uncached、cache_read、cache_write、out、billed 五类，并记 `cost_source`（provider / normalized / estimate）与 `cache_accounting`（reliable / unreliable / unknown）。provider 可信时 billed 作预算、uncached + out 作模型工作量读数；内部模型的缓存计数不可信时 billed 不作判定，用 uncached + out 归一化，cache_read 只作读数；两项都不可信时成本只作读数，效率类改动改用轮次、工具调用或耗时。token 差小于 20% 记噪声；工具调用与轮次是整数，绝对变化至少 1 且配对样本数不少于 10 才判。
+tokens 分 uncached、cache_read、cache_write、out、billed 五类，并记 `cost_source`（provider / normalized / estimate）与 `cache_accounting`（reliable / unreliable / unknown）。provider 可信时 billed 作预算、uncached + out 作模型工作量读数；内部模型的缓存计数不可信时 billed 不作判定，用 uncached + out 归一化，cache_read 只作读数；两项都不可信时成本只作读数，效率类改动改用轮次、工具调用或耗时。
+
+token 差小于 20% 记噪声；工具调用与轮次是整数，绝对变化至少 1 且配对样本数不少于 10 才判。
 
 回放成本与现场诊断成本是两个总体：回放用于评估，现场只作读数，不能拿现场成本替代回放成本。case 与 reference 的成本主要是人工评审时间；trace 的成本同时包含工具调用与评审。
 
@@ -227,7 +307,7 @@ tokens 分 uncached、cache_read、cache_write、out、billed 五类，并记 `c
 - `weak_accept`：无回归且有提升，但证据不足，或缺逐条判决向量；改动可以留，但不能据此把卡判 validated；
 - `reject`：有回归、无提升，或基线与候选的池哈希不同。
 
-`--gate` 的退出码是数据约定，不是命令成败：0 表示结论成立且已写影响记录（三种结论都算成立）；1 表示读文件失败或池结构错；2 表示用法或输入问题（缺参、把回归池当判定池）；3 表示池已不新鲜，结论作废、影响记录不写。
+`--gate` 的退出码是数据约定，不是命令成败：0 表示结论成立且已写影响记录（三种结论都算成立）；1 表示读文件失败或池结构错；2 表示用法或输入问题（缺参、把回归池当判定池）；3 表示池已不新鲜或两侧没有已评分样本，结论作废、影响记录不写。
 
 评分有三个分母规则，都是实测得出的：
 
@@ -245,19 +325,51 @@ issue 回放未命中有三种解释：路由错、缺 case、内容错。它只
 
 `--self-test` 用合成样本复现三种结论，CI 跑它（`kb-checks` 的 `arena-gate-rule`）；判据写坏、只会判 `accept` 时 CI 就红。
 
-### 3.8 算法适配器与 RSI stage
+### 3.8 实验编排与算法适配器
 
 实验记录有两种来源：`baseline` 是对照臂，只记录 seed/包络，不产生候选；agent 可以用 `experiment propose --draft <json>` 为任意 target 提交结构化提案（target、改动、预期、风险、回滚），由 target 的评估器决定后续验证。`--draft` 只做结构校验，不代表 target-specific 改动一定可执行。
 
-RSI 存储层分三层：`store.models` 定义事件模型，`store.ports.Backend` 定义 append/read 端口，`store.local` / `store.memory` 是默认与测试实现，`store.service.RSIStore` 只依赖端口。默认本地 `.s2-replay/evolve/rsi-events.jsonl`；路径与后端在 `sleuth.config.yaml` 的 `evolution.store`，或用 `SLEUTH_RSI_STORE_BACKEND`、`SLEUTH_RSI_STORE_PATH` 覆盖。新增远端后端只需实现 `Backend` 并注册，不改 flow/renderer。`store verify` 检查事件 id、proposal/experiment 关联、结论/rollout 孤儿、时区和 trace 是否存在；真实数据当前报 6 条 experiment 无 conclusion、10 条 decision 和 54 条 rollout 孤儿、18 条 trace 缺失。`.s2-replay/evolve/rsi-events.jsonl` 是权威追加流，一条 experiment 事件内嵌 proposal、conclusion、experiment 与 rollout 摘要；conclusions/experiments/proposals 保留为投影，按 experiment_id 或 proposal_id 可查 history。`experiment show` 同时返回 history。
+实验存储层分三层：`store.models` 定义事件模型，`store.ports.Backend` 定义 append/read 端口，`store.local` / `store.memory` 是默认与测试实现，`store.service.RSIStore` 只依赖端口。
+
+默认本地 `.s2-replay/evolve/rsi-events.jsonl`；路径与后端在 `sleuth.config.yaml` 的 `evolution.store`，或用 `SLEUTH_RSI_STORE_BACKEND`、`SLEUTH_RSI_STORE_PATH` 覆盖。新增远端后端只需实现 `Backend` 并注册，不改 flow/renderer。
+
+`store verify` 检查事件 id、proposal/experiment 关联、结论/rollout 孤儿、时区和 trace 是否存在；真实数据当前报 6 条 experiment 无 conclusion、10 条 decision 和 54 条 rollout 孤儿、18 条 trace 缺失。
+
+`.s2-replay/evolve/rsi-events.jsonl` 是权威追加流，一条 experiment 事件内嵌 proposal、conclusion、experiment 与 rollout 摘要；conclusions/experiments/proposals 保留为投影，按 experiment_id 或 proposal_id 可查 history。`experiment show` 同时返回 history。
 
 `agent_adapter --agent dsh` 只指 dsh CLI headless，不是 DSH Desktop；Desktop 本身是 agent，提案/实验应在会话内用 subagent 编排，不需要启动 Desktop 子进程。Claude/Codex 只有在 CLI 是标准做法时才走外部命令；它们的提案仍写回同一个 ProposalPort/RSIStore。
 
-提案引擎在 `scripts/evolve/proposal_engine.py`：`Proposal` 统一表示 target、artifact、分数、反馈与来源；`ProposalEngine` 负责校验、评分、候选池、搜索策略和归档；`ProposalArchive` 写 `.s2-replay/evolve/proposals.jsonl`。策略有 `best`、`pareto`、`gepa`；GEPA 是 `GepaPolicy`（Pareto）+ 反思 proposer 的组合，不是引擎本身。`ProposalEngine` 的选择层直接复用 `selectors`，旧的 `agent_gepa.py` 状态机只是 skill 兼容 adapter，不再有第二套 Pareto 选择。`experiment search --scenario` 用已产出的候选做校验、评分、策略选择和归档；真实生成仍由 agent 走 `experiment request` → `--draft`。真实 pilot 轨迹可以用 `python3 scripts/validate_rsi_replay.py --pilot <pilot-dir>` 重放；两个真实 pilot 可以用 `python3 scripts/validate_rsi_gepa.py --pilot A --pilot B` 跑一次 GEPA 选择报告；`validate_rsi_full_flow.py --pilot --sample [--exploratory]` 用真实候选轨迹走完整 flow：copy 到临时目录，重跑 collect/decide，输出每个 stage 的 evidence/partial/fail、agent heuristic 可用性和 GEPA 候选池缺口。`experiment flow --card EV-YYYY-NNN` 可把行为面实验绑定到 EV 卡；内容面实验不产卡。`experiment flow --exploratory` 是明确标注的降级验收：允许 usage 约束 insufficient、允许 rsi-events 记录 exploratory accept，但不得当作生产通过；`--dry-run` 只准备 candidate/pilot tasks 和隔离 worktree，不跑 runner/judge；`experiment flow` 把带 `candidate` 的提案接进 pilot：prepare → 外部 runner → judge → gate → archive；没有 candidate 的提案会被拒绝。candidate apply 前做 target-specific 结构检查：knowledge YAML 必须可解析且有 id，tooling `.py` 必须可编译，harness 的 Python/YAML/JSON 必须可解析，scheduler.yaml 还必须带 scheduler 键；坏内容不会写入工作区。`brief` 现在也读 proposals archive 和 experiments，并在事件流有数据时优先用事件流，显示 events/提案数/实验数和最后一条状态。flow 判定时把提案编号写进 Conclusion（`proposal` 字段），`readback --proposal <id>` 可以先按提案回读判定；投影没有时回退到 experiment/decision 事件。`--measure` 只接受带 card 的结论，避免把 None 传给 ev_measure。DSH adapter 在启动 headless 前检查 `DEEPSEEK_API_KEY`；没有 key 时直接报错，可用 `SLEUTH_DSH_ALLOW_STORED=1` 放行已存凭据。flow 与 pilot 在缺 trace/out、`collect.complete=false` 时拒绝进入判定；pilot 的 accept 还要求 `n >= samples.field_eval`，小池只能 `insufficient`；knowledge/source usage 目标还要求对应 usage 约束为 accept，insufficient 不再放行。flow 读取 judge 时要求 `meta.agent`、每个样本两侧 0/1 分数，并把 judge meta/文件哈希写入实验记录。flow 与 pilot.collect 都拒绝 `adapter_fallback` trace，adapter 没写真实 trace 时不能进 judge。flow 在非 accept 判定时回滚 candidate worktree，并把 `rolled_back` 写进 Proposal；accept 保留工作区供审。flow 还会写一条 ExperimentStore 记录，带 `proposal`、baseline/candidate 均分、paired 证据，以及 proposal/conclusion 快照；knowledge/source usage target 会从 pilot.collect 的 usage 记录生成 `knowledge_usage`/`source_usage` 证据；`experiment records` 能看到 proposal 编号；`experiment gate --target skill` 已委托 `eval_arena.py --gate`（baseline/candidate stats、component、alpha），不再报“no gate wired”；`experiment show --proposal <id>` 把 proposal、conclusion、experiment 三份记录合成一个 JSON 视图；`store history --proposal/--experiment` 直接查事件历史；proposal/conclusion 文件缺失时回退到 experiment 行里的快照。knowledge/source usage 这类 target 仍要求自己的 usage 证据，缺证据的 accept 会被 validator 拒绝。
+提案引擎在 `scripts/evolve/proposal_engine.py`。`Proposal` 统一表示 target、artifact、分数、反馈与来源。`ProposalEngine` 负责校验、评分、候选池、搜索策略和归档；`ProposalArchive` 写 `.s2-replay/evolve/proposals.jsonl`。策略有 `best`、`pareto`、`gepa`。GEPA 是 `GepaPolicy`（Pareto）加反思 proposer 的组合，不是引擎本身。
 
-`propose.agent` 是**提案节点的一种实现**，不是整条 RSI 算法。它按 target 的 ProposalPort 生成结构化草案：先跑 `experiment request --target <t> --component <region>` 拿提示、允许路径与输出 schema，再由 agent 写 draft；`baseline` 只作对照臂，不提案。GEPA 是 `select.pareto + propose.agent` 的节点组合，`select`、`judge`、`gate` 各自还有独立实现；不要把“启发式 agent 提案”等同于“GEPA 或整条自演进管线”。
+`ProposalEngine` 的选择层复用 `selectors`；`agent_gepa.py` 只是 skill 兼容 adapter，不再维护第二套 Pareto 选择。
 
-自演进实验按六个节点固定算法：`attribute`、`select_region`、`select_candidate`、`propose`、`judge`、`gate`。当前注册：`attribute.trace_rule`/`attribute.agent`、`select.region_hardcount`/`select.region_agent`、`select.none`/`select.best`/`select.pareto`、`propose.none`/`propose.agent`/`propose.reflection`（兼容别名）、`judge.subagent`、`gate.paired`。默认 agent heuristic 是 `select_candidate.best` + `propose.agent`；GEPA 是 `select_candidate.pareto` + `propose.agent` 的组合。归因/选 region 先规则，规则不确定才让 agent 补证据；agent 不能把推断写成 hard，也不做最终 gate。`policy.experiment.stages` 是可覆盖的默认组合；实验记录保存解析后的 stages，禁止把算法写错节点。
+`experiment search --scenario` 用已产出的候选做校验、评分、策略选择和归档；真实生成仍由 agent 走 `experiment request` → `--draft`。
+
+真实 pilot 轨迹可用 `python3 scripts/validate_rsi_replay.py --pilot <pilot-dir>` 重放。两个 pilot 用 `python3 scripts/validate_rsi_gepa.py --pilot A --pilot B` 出 GEPA 选择报告。
+
+`validate_rsi_full_flow.py --pilot --sample [--exploratory]` 在临时目录重跑 collect/decide，输出每个 stage 的 evidence/partial/fail、agent heuristic 可用性与 GEPA 候选池缺口。
+
+`experiment flow --card EV-YYYY-NNN` 把行为面实验绑定到 EV 卡；内容面实验不产卡。`--exploratory` 是降级验收：usage 约束可为 insufficient，但结论只能记 `insufficient` 或 `reject`，不能把 exploratory 提升成 `accept`；judge 未校准（`calibration.passed` 不为 true）时也不能 accept。
+
+`--dry-run` 只准备 candidate/pilot tasks 与隔离 worktree，不跑 runner/judge。带 `candidate` 的提案进入 pilot：prepare → 外部 runner → judge → gate → archive；没有 candidate 的提案被拒绝。
+
+candidate apply 前做 target-specific 结构检查：knowledge YAML 必须可解析且有 id；tooling `.py` 必须可编译；harness 的 Python/YAML/JSON 必须可解析，`scheduler.yaml` 必须带 scheduler 键。坏内容不写入工作区。
+
+`brief` 读 proposals archive 与 experiments；事件流有数据时优先用事件流，显示 events、提案数、实验数与最后一条状态。flow 判定时把提案编号写进 Conclusion（`proposal` 字段）；`readback --proposal <id>` 先按提案回读，投影缺失时回退到 experiment/decision 事件。`--measure` 只接受带 card 的结论。
+
+DSH adapter 启动 headless 前检查 `DEEPSEEK_API_KEY`；没有 key 直接报错，可用 `SLEUTH_DSH_ALLOW_STORED=1` 复用已存凭据。
+
+flow 与 pilot 在缺 trace/out、`collect.complete=false` 时拒绝判定；pilot 的 accept 还要求 `n >= samples.field_eval`，小池只能 `insufficient`；knowledge/source usage 目标还要求对应 usage 约束为 accept。
+
+flow 读取 judge 时要求 `meta.agent`、每个样本两侧 0/1 分数，并把 judge meta 与文件哈希写入实验记录；flow 与 pilot.collect 都拒绝 `adapter_fallback` trace。
+
+flow 在非 accept 判定时回滚 candidate worktree，并把 `rolled_back` 写进 Proposal；accept 保留工作区供审。flow 还写一条 ExperimentStore 记录，带 `proposal`、baseline/candidate 均分、paired 证据以及 proposal/conclusion 快照。knowledge/source usage target 从 pilot.collect 的 usage 记录生成 `knowledge_usage`/`source_usage` 证据。
+
+`experiment records` 能看到 proposal 编号；`experiment gate --target skill` 委托 `eval_arena.py --gate`；`experiment show --proposal <id>` 合并 proposal、conclusion、experiment 三份记录；`store history --proposal/--experiment` 查事件历史；proposal/conclusion 文件缺失时回退到 experiment 行里的快照。
+
+knowledge/source usage 这类 target 仍要求自己的 usage 证据，缺证据的 accept 被 validator 拒绝。
+
+算法层（提案节点、搜索循环）见 3.11。
 
 ### 3.9 知识使用效率
 
@@ -311,11 +423,17 @@ test 门禁：`stage report --stage test` 要求 `candidate_id` 不是 `HEAD`、
 
 regression 预算：`cost.runs.regression_pairs` 默认 6，`regression_full_pairs` 默认 30；常规候选先跑受影响子集，高风险或发版前才跑满。
 
-test / regression runner：`stage plan --stage test|regression` 生成任务，`stage run` 按外部 command 执行每个样本/arm，`stage report` 对 test 走 exact gate、对 regression 走硬失败；`--update-stage` 会在 test 报告后把 `eval/core/test-stage.yaml` 标成 `complete`。test 只用 `test-stage.yaml` 的 `selected`，regression 默认取 `regression_pairs` 条，`--full` 取全量。command 通过环境变量拿到 `SLEUTH_TRACE` / `SLEUTH_OUT` 等路径，必须写出这两个文件；runner 本身不调用模型。仓库提供一个参考 adapter：`python3 scripts/agent_adapter.py --agent dsh` 默认走 DSH headless，`--agent claude` 走 Claude Code，`--agent echo` 只用于冒烟，`--agent command` 读 `SLEUTH_AGENT_CMD`。stage plan 会拒绝来源命中 `eval/holdout.yaml` 的 test/regression 样本。
+test / regression runner：`stage plan --stage test|regression` 生成任务，`stage run` 按外部 command 执行每个样本/arm，`stage report` 对 test 走 exact gate、对 regression 走硬失败。`--update-stage` 在 test 报告后把 `eval/core/test-stage.yaml` 标成 `complete`；`--record` 在 regression 报告后写一条 `insufficient` 结论（`pool=regression-smoke`），供 readback 与零数据冒烟使用。
+
+执行方从 `tasks.json` 只拿到输入，样本路径也不进任务文件；答案在 `judge-input.json`，运行环境应只让 judge 读输出目录。test 只用 `test-stage.yaml` 的 `selected`，regression 默认取 `regression_pairs` 条，`--full` 取全量。command 通过环境变量拿到 `SLEUTH_TRACE` / `SLEUTH_OUT` 等路径，必须写出这两个文件；runner 本身不调用模型。
+
+仓库提供一个参考 adapter：`python3 scripts/agent_adapter.py --agent dsh` 默认走 DSH headless，`--agent claude` 走 Claude Code，`--agent echo` 只用于冒烟，`--agent command` 读 `SLEUTH_AGENT_CMD`。这组命令面向终端、CI 与无人值守，Desktop 会话内的提案与实验不经过它；两种执行方式的分工见本文「评估集怎么被使用」一节。stage plan 会拒绝来源命中 `eval/holdout.yaml` 的 test/regression 样本。
 
 judge：`stage judge --output <dir> --agent dsh --calibration <json>` 对每个样本/arm 调一次 judge adapter，写出带 `meta.agent` 与 `meta.calibration` 的 `judge.json`；`stage report --stage test` 拒绝没有来源或校准未通过的 judge。adapter 没写 trace 时生成的 fallback trace 一律拒绝，生产路径没有放行开关。
 
-`pilot collect` 之后跑 `pilot decide`。它把每条 rollout 写成一条执行记录（`Run`，见 records.md），把一次对照写成一条结论（`Conclusion`，同篇）。`judge --record` 与 `pilot decide` 都收 `--card EV-YYYY-NNN`，把结论绑到对应卡；合入后跑 `python3 scripts/evolve.py readback --card EV-YYYY-NNN` 读回最近一条结论（decision/b/c/n/model/cost）；自演进页的卡详情也会显示「结论回读」一节。模型的来源是 `collect` 里每条 rollout 的 `model`（多个不同值用逗号连接）；成本只累加 **baseline 与 candidate 都有 token** 的配对样本，缺失数写进 `cost.missing`，不补 0。
+`pilot collect` 之后跑 `pilot decide`。它把每条 rollout 写成一条执行记录（`Run`，见 records.md），把一次对照写成一条结论（`Conclusion`，同篇）。`judge --record` 与 `pilot decide` 都收 `--card EV-YYYY-NNN`，把结论绑到对应卡；合入后跑 `python3 scripts/evolve.py readback --card EV-YYYY-NNN` 读回最近一条结论（decision/b/c/n/model/cost）；自演进页的卡详情也会显示「结论回读」一节。
+
+模型的来源是 `collect` 里每条 rollout 的 `model`（多个不同值用逗号连接）；成本只累加 **baseline 与 candidate 都有 token** 的配对样本，缺失数写进 `cost.missing`，不补 0。
 
 记录写在 pilot 输出目录的父目录（常规位置是 `.s2-replay/evolve/`）：`runs.jsonl` 与 `conclusions.jsonl`。重复执行不会重复记 `Run`；同候选、同池、同参数、同约束的结论只写一次。
 
@@ -351,13 +469,34 @@ python3 scripts/evolve.py tool-usage from-trace --trace <trace.yaml> --resolved 
 python3 scripts/evolve.py tool-usage compare --baseline base.json --candidate cand.json
 ```
 
-`compare` 与另两处一样逐样本配对：`resolved` 不降，且至少一项工具指标改善、没有项变差才给 `accept`。`replay_trace` 的 `experiment gate` 直接读这两份 JSON。
+三个用量维度（知识、源码、工具）的接线共用在 `usage_dimensions.py` 的一张表。表里每条记录给出七项：
 
-工具补丁走 `target_kind: tooling` 的 candidate：文件只能落在 region 登记的 `paths`（`tooling.source_fetch` 是 `scripts/src_fetch.py` 与 `source-catalog.d`），不能碰 `skills/`、`knowledge/`、`eval/`、`tests/`、`.github/`。补丁可带 `checks`，取值是固定枚举：`py_compile`（编译补丁文件）、`diff_check`（`git diff --check`）、`src_fetch_self_test`（只对 `tooling.source_fetch` 与 `tooling.source_catalog`）。检查按 argv 在 worktree 内执行，不走 shell；任一失败回滚文件并删除 worktree。
+- 维度名与所属组件；
+- pilot collect 里的证据键；
+- trace 解析、汇总与判定函数；
+- 人读输出。
 
-### 3.11 算法适配器
+CLI 的 `from-trace/evaluate/compare` 三组子命令由表生成；pilot 的约束循环与 flow 的证据映射也从这同一张表取。新增维度是加一条记录与一个模块。`compare` 与另两处一样逐样本配对：`resolved` 不降，且至少一项工具指标改善、没有项变差才给 `accept`。`replay_trace` 的 `experiment gate` 直接读这两份 JSON。
 
-算法只做提案者，不做判定、不直接写库、不合入。`scripts/evolve/ports.py` 定义 `Optimizer`，`scripts/evolve/algorithms/registry.py` 是静态注册表；当前只有 `baseline`。`policy.experiment.target`/`algorithm` 选目标与算法，`Version.algorithm`/`algorithm_version` 记身份，`budget`/`seed` 记实验条件。GEPA/AEL/SkillProx/EvolveMem 只在后续的实验适配器里接入，一次只接一个组件；没有动态插件加载。
+工具补丁走 `target_kind: tooling` 的 candidate：文件只能落在 region 登记的 `paths`（`tooling.source_fetch` 是 `scripts/src_fetch.py` 与 `source-catalog.d`），不能碰 `skills/`、`knowledge/`、`eval/`、`tests/`、`.github/`。
+
+补丁可带 `checks`，取值是固定枚举：`py_compile`（编译补丁文件）、`diff_check`（`git diff --check`）、`src_fetch_self_test`（只对 `tooling.source_fetch` 与 `tooling.source_catalog`）。检查按 argv 在 worktree 内执行，不走 shell；任一失败回滚文件并删除 worktree。
+
+### 3.11 搜索循环层与算法适配器
+
+算法分两层。六点（归因、选点、选候选、提案、judge、门禁）决定一次改动怎么提、怎么选、怎么判；搜索循环（`scripts/evolve/loops/`）决定一次实验怎么走：批次、候选池、预算与停止条件。流水线预设只描述六点，不描述搜索循环。
+
+节点层固定六个点：`attribute`、`select_region`、`select_candidate`、`propose`、`judge`、`gate`。节点组合由 `policy.experiment.stages` 或流水线预设给出；实验记录保存解析后的 stages。
+
+当前注册：`attribute.trace_rule`/`attribute.agent`、`select.region_hardcount`/`select.region_agent`、`select.none`/`select.best`/`select.pareto`、`propose.none`/`propose.agent`/`propose.reflection`（兼容别名）、`judge.subagent`、`gate.paired`。
+
+默认 agent heuristic 是 `select_candidate.best` + `propose.agent`；GEPA 的节点组合是 `select_candidate.pareto` + `propose.agent`。归因与选 region 先按规则，规则不确定才让 agent 补证据；agent 不能把推断写成 hard，也不做最终 gate。
+
+`propose.agent` 只是提案节点的一种实现，按 target 的 ProposalPort 生成结构化草案：先跑 `experiment request --target <t> --component <region>` 拿提示、允许路径与输出 schema，再由 agent 写 draft。`baseline` 只作对照臂，不提案。启发式 agent 提案不等于 GEPA，也不等于整条实验。
+
+搜索循环注册表在 `scripts/evolve/loops/registry.py`。一个搜索循环声明支持的 target、需要的样本角色、产出的动作与状态 schema；当前登记 GEPA、留一审计（LOO）、baseline 对照与 SkillOpt 快更新。另有一张只做提案者的适配器表 `scripts/evolve/algorithms/registry.py`，当前只有 `baseline`。`policy.experiment.target`/`algorithm` 选目标与提案适配器；搜索循环由 `loop` 命令组或实验描述文件（spec）选；未显式给时读 `evolution.policy.experiment.recipe`，recipe 文件在 `config/rsi/recipes/`。显式 `loop` 或 spec 覆盖 recipe。
+
+`baseline` 出现在两层：提案适配器表里的 `baseline` 生成对照 Patch；搜索循环表里的 `baseline` 是只评 seed 的对照臂。两者不互换。
 
 优化目标与评估对象正交，四个 target 的当前定论：
 
@@ -368,7 +507,11 @@ python3 scripts/evolve.py tool-usage compare --baseline base.json --candidate ca
 | tooling | 工具路由、缓存、重试、目录数据 | replay + trace 工具使用 | 已接（`replay_trace`） | A1 | baseline |
 | harness | 调度与控制流 | 端到端回放 + 回归 | 未接（`end_to_end`） | A1 | baseline |
 
-`evaluations/registry.py` 把 target 映射到 `EvalProfile`，`implemented` 只表示当前有没有端到端 scorer/gate，不表示有真实数据。未接的 target 仍可记录 baseline Patch，但 `experiment propose` 会打印 `eval_ready: false` 并警告“记录但不 gate-ready”；不把目标分发误当评测完成。
+`evaluations/registry.py` 把 target 映射到 `EvalProfile`，`implemented` 只表示当前有没有端到端 scorer/gate，不表示有真实数据。
+
+门禁的执行在 `evaluations/gates.py`：profile 的 `gate` 字段指向一个已注册的 gate，CLI 的 `experiment gate` 只整理参数与打印；新增评测面的动作是写一个 gate 函数、注册它、在 profile 里指过去，不改 CLI。
+
+未接的 target 仍可记录 baseline Patch，但 `experiment propose` 会打印 `eval_ready: false` 并警告「记录但不 gate-ready」；不把目标分发误当评测完成。
 
 knowledge 的 rubric 评分是确定性算分：`rubric.dimensions` 是维度名列表或对象；`threshold` 由 `sleuth.config.yaml 的 evolution.policy` 的 `rubrics.threshold` 决定（当前 0.7），不在 scorer 里另写一份。每维只接受 0/1/2，任一维 0 即退回；缺维度不当 0 补，分数不可计算，`score` 显示 unavailable。入口只接受 target 允许的 object_type（knowledge 只收 case/reference）：
 
@@ -384,13 +527,27 @@ python3 scripts/evolve.py experiment gate --target tooling \
   --baseline base-tool.json --candidate cand-tool.json
 ```
 
-`targets/registry.py` 只允许 target 白名单内的算法；未注册的算法不会静默回退。官方 GEPA 库没有注册：它需要外部 endpoint 和同步 `task_lm`/`reflection_lm`，不属于本框架的自包含路径。GEPA 效果由 agent-native 实现承担：`select_candidate.pareto` + `propose.agent`，由 subagent 执行 task/judge/reflection，不调用官方库。`experiment propose --target skill --component <组件>` 会调用当前 optimizer 生成一个 Patch 并写本地 `experiments.jsonl`；`experiment records` 读取最近记录。baseline 仍是人工提案，不会自动改文件或合入。
+`targets/registry.py` 只允许 target 白名单内的提案适配器。搜索循环的 target 白名单在 `LoopSpec.targets`，未登记不会静默回退。
+
+官方 GEPA 库没有注册：它需要外部 endpoint 和同步 `task_lm`/`reflection_lm`，不属于本框架的自包含路径。GEPA 由 `scripts/evolve/loops/gepa.py` 承担，不调用官方库。
+
+`experiment propose --target skill --component <组件>` 会调用当前 optimizer 生成一个 Patch 并写本地 `experiments.jsonl`；`experiment records` 读取最近记录。baseline 仍是人工提案，不会自动改文件或合入。
+
+搜索循环层的入口是 `loop` 命令组，组合实验的入口是 `experiment arms`：
+
+```bash
+python3 scripts/evolve.py loop list
+python3 scripts/evolve.py loop show --loop skillopt
+python3 scripts/evolve.py experiment arms init --spec <spec.yaml> --state <state.json>
+```
+
+`experiment arms` 支持多臂比较与顺序链。每臂使用同一批样本和独立预算，结束后在共同 dev/eval 样本上复评。主臂（进入最终判定的臂）在 spec 里预先声明；未声明时取第一个搜索臂，没有搜索臂时取第一个对照臂，最终合入仍走配对门。搜索循环内的接受与拒绝写决策记录（`<state>.decisions.jsonl`），不是 `Conclusion`。
 
 ## 4 边界与失败模式
 
 | 情形 | 行为 | 细则 |
 |---|---|---|
-| 池不新鲜（`absorption_rev` 对不上），或池文件没有该字段 | 前者不出结论、退出码 3、不写影响记录；后者按未校验放行，两条命令都写明新鲜度无法校验 | 3.7 |
+| 池不新鲜（`absorption_rev` 对不上），或两侧没有已评分样本 | 不出结论、退出码 3、不写影响记录；池文件没有 `absorption_rev` 时按未校验放行，两条命令都写明新鲜度无法校验 | 3.7 |
 | stats 没记逐行样本 id | `--gate` 写明判定时刻无法重算，沿用 `--stats` 那一刻的读数 | 3.7 |
 | 吸收判据没有输入（`case_prefix` 零匹配） | `--build-pool` 仍退出 0，警告写到 stderr | 3.7 |
 | 缺逐条判决向量、或基线与候选的池哈希不同 | 前者结论上限降为 `weak_accept`；后者判 `reject`，理由写跨池不可比 | 3.7 |
@@ -408,7 +565,8 @@ python3 scripts/evolve.py experiment gate --target tooling \
 ### 5.1 已落地
 
 - 配对检验、复用折减、三态结论与影响记录：`scripts/eval_arena.py --gate`；自检进 CI（job `arena-gate-rule`）。
-- v1 判定器与策略：`scripts/evolve/decision.py`、`statistics.py`、`policy.py`；`evolve.py judge`、`policy check/show`；`sleuth.config.yaml 的 evolution.policy` 是唯一调参入口。
+- v1 判定器与策略：`scripts/evolve/decision.py`、`statistics.py`、`policy.py`；`evolve.py judge`、`policy check/show`；`sleuth.config.yaml 的 evolution.policy` 是调参入口。
+- 搜索循环层与组合实验：`scripts/evolve/loops/` 的 GEPA、LOO、baseline、SkillOpt；`evolve.py loop` 与 `experiment arms`；决策记录与 `Conclusion` 分开。
 - 池按吸收状态分流、吸收状态在运行期重判：`--build-pool` 与 `absorption_rev`；非诊断样本剔出命中率、结论一致率与配对。
 - 适配器层与旧脚本薄壳：`scripts/evolve/adapters/` 已落地；旧脚本仍是实现源，适配器只做包装，不复制评分与派发规则；`judge-stats` 对跨池和吸收失效有守卫。
 - 无回归范围、`ground_truth` 与重放版本写进影响记录。
@@ -441,7 +599,9 @@ python3 scripts/evolve.py experiment gate --target tooling \
 | issue 回放结算进 case | `scripts/settle_s2_feedback.py` |
 | 保留测试集与 golden 全量回归 | `eval/holdout.yaml`、`scripts/holdout.py --check`；`scripts/replay_golden.py` |
 | 重放版本 | `scripts/kb_rev.py`、`replay_revs` |
-| 评估协议与策略 | `sleuth.config.yaml 的 evolution.policy`（唯一调参入口） |
+| 评估协议与策略 | `sleuth.config.yaml 的 evolution.policy`（调参入口） |
+| 搜索循环层 | `scripts/evolve/loops/`；CLI `loop list/show/init/next/apply/result` |
+| 组合实验 | `scripts/evolve/experiment_spec.py`、`experiment_session.py`；CLI `experiment arms init/next/apply/result` |
 | 判定池与回归池 | `.s2-replay/arena/pool-val.yaml`、`pool-val-absorbed.yaml` |
 | 影响记录 | `.s2-replay/arena/impact.yaml` |
 | 判据读数与状态 | [status.md](status.md) |
@@ -453,7 +613,7 @@ python3 scripts/evolve.py experiment gate --target tooling \
 | 实践 | 来源 | 采用 | 不采用 |
 |---|---|---|---|
 | 目标、约束、运营指标三分 | Langfuse | 主指标、约束、硬约束、次要指标与读数 | 单一加权总分 |
-| Task、Solver、Scorer 分离 | Inspect AI | 执行器、评分器、评估器端口 | 任务 DSL |
+| Task、Solver、Scorer 分离 | Inspect AI | 执行、评分、判定分层（接口是函数与 CLI 契约，不固化成端口） | 任务 DSL |
 | 离线评估做实验，线上记录做监控 | Langfuse | 回放判定，现场记录只作读数 | 把生产记录当基准 |
 | 留出集、按来源去重、泄漏检查、版本化 | Polyaxon、DSPy | 测试集、吸收检查、版本字段 | 无来源数据 |
 | 优化器 30 条以上样本 | DSPy | 30 条目标，13 条冒烟 | 现在接优化器；评估集不套 20/80 |

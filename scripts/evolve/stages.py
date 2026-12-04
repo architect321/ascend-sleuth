@@ -1,7 +1,8 @@
-"""RSI 各节点的算法注册表：归因、选择、提案、judge、gate。
+"""实验各节点的算法注册表：归因、选择、提案、judge、gate。
 
-算法不直接改文件；每个 stage 记录 id/version/execution，实验时固定组合。
-GEPA 不是整条循环，而是 select_candidate=pareto + propose=agent 的一个组合。
+六点描述一次改动怎么做；搜索怎么走（批次、epoch、候选池、预算）在
+``scripts/evolve/loops/`` 的搜索循环层，不在本表。GEPA 是
+``select_candidate=pareto + propose=agent`` 的节点组合，由 ``loops.gepa`` 驱动。
 """
 
 from dataclasses import dataclass
@@ -67,6 +68,10 @@ STAGES: Dict[str, StageSpec] = {
         "propose.reflection", "propose", "v1", "subagent",
         "propose.agent 的兼容别名，历史实验仍可读",
     ),
+    "propose.critique": StageSpec(
+        "propose.critique", "propose", "v1", "subagent",
+        "ProTeGi 式定向批评：提案 prompt 带逐样例的期望/实际/反馈，改动须逐条对应失败差异",
+    ),
     "judge.subagent": StageSpec(
         "judge.subagent", "judge", "v1", "subagent",
         "独立 judge subagent 按 rubric/expected 打分",
@@ -75,6 +80,17 @@ STAGES: Dict[str, StageSpec] = {
         "gate.paired", "gate", "v1", "manual",
         "baseline/candidate 配对比较与人工 gate",
     ),
+}
+
+# 默认组合：config/rsi/pipelines.yaml 的 default、policy.DEFAULTS 与 rsi.build_plan
+# 的库默认值都从这里取。三处各写一份时，改默认流程会漏掉其中一处而不报错。
+DEFAULT_STAGES: Dict[str, str] = {
+    "attribute": "attribute.trace_rule",
+    "select_region": "select.region_hardcount",
+    "select_candidate": "select.best",
+    "propose": "propose.agent",
+    "judge": "judge.subagent",
+    "gate": "gate.paired",
 }
 
 

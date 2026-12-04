@@ -7,12 +7,12 @@
 带来变化的操作都记时间、原因与操作人。
 """
 
-import os
-import tempfile
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from _fs import atomic_write_text
 
 import yaml
 
@@ -35,30 +35,18 @@ from .pools import (
     split_test,
     stratum_of,
 )
+from .errors import EvolveError
 
 EVOLVE_DIR = Path(".s2-replay") / "evolve"
 SAMPLES_DIRNAME = "samples"
 
 
-class StoreError(RuntimeError):
+class StoreError(EvolveError, RuntimeError):
     """样本文件缺失、重复、格式错或状态转换非法。"""
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".yaml", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_write_text(path, text)
 
 
 class SampleStore:

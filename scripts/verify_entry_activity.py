@@ -38,7 +38,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import entry_activity as ea  # noqa: E402
-from _stdio import pin_utf8_stdio  # noqa: E402
+from _cli import main_entry
 
 
 def known_ids(root: Path):
@@ -158,5 +158,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    pin_utf8_stdio()
-    sys.exit(main())
+    raise SystemExit(main_entry(main))

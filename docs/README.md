@@ -10,14 +10,14 @@
 
 ## 2 它解决什么问题
 
-同一层的两篇文档如果结构不一致，读者每读一篇都要重新判断哪一节才是结论。分层回答"我现在该读哪篇"；每层内统一的骨架回答"这篇的结论在哪"。某件事由哪篇文档说了算，查 [mechanism/rsi-mechanism.md](mechanism/rsi-mechanism.md) §11.2 的权威归属表——那张表也说明每篇什么时候该读。
+同一层的两篇文档如果结构不一致，读者每读一篇都要重新判断哪一节才是结论。分层回答"我现在该读哪篇"；每层内统一的骨架回答"这篇的结论在哪"。某件事由哪篇文档说了算，查 [mechanism/evolution-mechanism.md](mechanism/evolution-mechanism.md) §4 的权威归属表——那张表也说明每篇什么时候该读。
 
 ## 3 由哪几块组成
 
 | 目录 | 这一层是给谁的 | 什么时候读 |
 |---|---|---|
 | `spec/` | 要改设计或实现的人 | 判断某个改动是否合规之前 |
-| `mechanism/` | 要改机制本身的人、以及要看全景的人 | 改演进、评测、编排机制时。**先读 `mechanism/rsi-mechanism.md`**，那是这一层的入口 |
+| `mechanism/` | 要改机制本身的人、以及要看全景的人 | 改演进、评测、编排机制时。**先读 `mechanism/evolution-mechanism.md`**，那是这一层的入口 |
 | `guide/` | 要动手操作的人 | 装环境、跑评测、看指标、走 git 门控、做导入时 |
 | `plan/` | 要排下一步工作的人 | 决定接下来做什么，或评估能不能推广给一个团队时 |
 | `adr/` | 要推翻某个既有选择的人 | 先看它当初的论证与重评条件 |
@@ -48,12 +48,10 @@
 - [terminology.md](../docs/spec/terminology.md) — 内部行话、易混词与禁用词：禁用词改写、五个英文词的一译一义、六个多义词按语境改；业界通用词不进表
 
 **演进机制（改机制本身才读；日常不必读）**
-*你要改演进/评测/编排机制本身时——日常只读 docs/mechanism/rsi-mechanism.md 一篇，论证层在 docs/mechanism/*
+*你要改演进/评测/编排机制本身时——日常只读 docs/mechanism/evolution-mechanism.md 一篇，论证层在 docs/mechanism/*
 
-- [evolution.md](../docs/evolution.md) — 旧链接入口（保留以免旧链接失效）：内容已并入 mechanism/rsi-mechanism.md，本文只是一页指路，不要在此续写
-- [evolution-config.md](../docs/mechanism/evolution-config.md) — 自演进配置的唯一入口：sleuth.config.yaml 的角色、policy、profile、store、sync、pipeline 组合与信号/RSI/EV 边界
-- [rsi-acceptance.md](../docs/mechanism/rsi-acceptance.md) — RSI 真实数据验收记录：样本、候选、A/B gate、full flow、store 缺口与插件验证结论
-- [rsi-mechanism.md](../docs/mechanism/rsi-mechanism.md) — 机制技术入口：目标、三条环路、一轮演进、角色、人工介入等级、八篇文档地图
+- [evolution-config.md](../docs/mechanism/evolution-config.md) — 自演进配置的唯一入口：sleuth.config.yaml 的角色、policy、profile、store、sync、pipeline 组合与信号/实验/EV 边界
+- [evolution-mechanism.md](../docs/mechanism/evolution-mechanism.md) — 机制技术入口：目标、三条环路、一轮演进、角色、人工介入等级、八篇文档地图
 - [evaluation.md](../docs/mechanism/evaluation.md) — 评估对象与评估集、rubric、配对判定、成本、版本，以及评估台（arena）的池与结论
 - [records.md](../docs/mechanism/records.md) — 记录与数据契约：改进项卡 schema、样本、执行、结论、接口、存储归属、版本坐标
 - [operations.md](../docs/mechanism/operations.md) — 运行节奏：触发入口、运行模式与授权、停止条件、每周流程、采样、内容维护、长期任务
@@ -66,9 +64,11 @@
 *你要搭新部署、装环境（Windows skills 使能）、跑评测、看指标、走 git 门控、或做导入时*
 
 - [evolution-user-guide.md](../docs/guide/evolution-user-guide.md) — 使用者侧：能说什么、一句话后发生什么、怎么读进度
+- [algorithm-recipes.md](../docs/guide/algorithm-recipes.md) — 搜索算法 recipe：怎么选、怎么调参数、怎么复制新增，以及参数注释所在处
 - [eval.md](../docs/guide/eval.md) — 改 skill 前后跑什么（门禁分级）、对照集封存与已冻结的判据
 - [metrics.md](../docs/guide/metrics.md) — 指标口径与周批流程（数字以 metrics/timeline.yaml 为准）
 - [git-workflow.md](../docs/guide/git-workflow.md) — 审核、门控、合入与多人协作的落地（含评审把手）
+- [scripts.md](../docs/guide/scripts.md) — 脚本层：入口与库的区分、共享模块、命令/路径约定、环境变量与加脚本检查单
 - [knowledge-acquisition.md](../docs/guide/knowledge-acquisition.md) — 知识获取的三种起步形态、稀疏拉取白名单，以及部署形态与目录归属的入口
 - [issue-ingest-pipeline.md](../docs/guide/issue-ingest-pipeline.md) — issue → case 的半自动导入管道
 - [reference-ingest-pipeline.md](../docs/guide/reference-ingest-pipeline.md) — 文档仓 → reference 的导入管道（状态文件、成本结构、已知坑）
@@ -85,7 +85,7 @@
 *你想推翻某个既有选择，需要先看它当时的论证与重评条件*
 
 - `docs/adr/` — 架构决策记录（软版本匹配 / 不引入 RAG / 容量治理 / 先验知识层等）
-  - [0001](../docs/adr/0001-soft-version-matching.md)、[0002](../docs/adr/0002-retrieval-no-rag-lightweight-index.md)、[0003](../docs/adr/0003-platform-portability.md)、[0004](../docs/adr/0004-capacity-governance.md)、[0005](../docs/adr/0005-knowledge-consumption-split.md)、[0006](../docs/adr/0006-knowledge-ingest-dedup.md)、[0008](../docs/adr/0008-prior-knowledge-framework.md)、[0009](../docs/adr/0009-counterfactual-replay-exploration-policy.md)、[0011](../docs/adr/0011-diagnosis-observability-data-plane.md)、[0012](../docs/adr/0012-generated-views-main-owned.md)
+  - [0001](../docs/adr/0001-soft-version-matching.md)、[0002](../docs/adr/0002-retrieval-no-rag-lightweight-index.md)、[0003](../docs/adr/0003-platform-portability.md)、[0004](../docs/adr/0004-capacity-governance.md)、[0005](../docs/adr/0005-knowledge-consumption-split.md)、[0006](../docs/adr/0006-knowledge-ingest-dedup.md)、[0008](../docs/adr/0008-prior-knowledge-framework.md)、[0009](../docs/adr/0009-counterfactual-replay-exploration-policy.md)、[0011](../docs/adr/0011-diagnosis-observability-data-plane.md)、[0012](../docs/adr/0012-generated-views-main-owned.md)、[0013](../docs/adr/0013-field-metrics-reporting.md)
 <!-- END generated: docs-index -->
 
 ## 5 不覆盖什么

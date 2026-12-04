@@ -33,16 +33,18 @@
 #
 # 记账流程（改完夹具/跑完回放后）：更新 fixture 头注的「回放结果」行 → `--build` → 连同夹具一起提交。
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import yaml
 
-from _stdio import pin_utf8_stdio, write_text_lf
+from _cli import main_entry
+from _stdio import write_text_lf
 
 SCORECARD = "eval/scorecard.yaml"
 GOLDEN = "eval/golden"
@@ -295,5 +297,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    pin_utf8_stdio()
-    sys.exit(main())
+    raise SystemExit(main_entry(main))

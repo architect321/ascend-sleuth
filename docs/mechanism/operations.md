@@ -1,14 +1,14 @@
 # 运行：节奏、预算与内容维护
 
-演进不是一条单独的流水线，而是内容工作收尾时的伴随动作；需要全库观测时，人才显式跑一轮深度轮。本文说清什么时候跑、一轮的边界在哪、每周具体做什么、花多少预算，以及长期任务与视图怎么装配。
+演进是内容工作收尾时的伴随动作；需要全库观测时，人才显式跑一轮深度轮。本文说清什么时候跑、一轮的边界在哪、每周具体做什么、花多少预算，以及长期任务与视图怎么装配。
 
-读者是要跑一轮、排一周的活、定停止条件或改进流程的人。前置是 [rsi-mechanism.md](rsi-mechanism.md)（机制入口）、[records.md](records.md)（记录与卡）、[evaluation.md](evaluation.md)（判定规则）。只想知道系统在做什么的人不必读本文。
+读者是要跑一轮、排一周的活、定停止条件或改进流程的人。前置是 [evolution-mechanism.md](evolution-mechanism.md)（机制入口）、[records.md](records.md)（记录与卡）、[evaluation.md](evaluation.md)（判定规则）。只想知道系统在做什么的人不必读本文。
 
 范围：触发入口、运行模式与授权、一轮的边界与停止、每周流程、采样、内容维护、长期任务、工程形态。不含评估与判定规则（[evaluation.md](evaluation.md)）、记录字段（[records.md](records.md)）、groom 的内部协议（[agent-groom.md](agent-groom.md)）。
 
 ## 1 解决什么问题
 
-自演进会持续运行，还会改自己。没有边界就审计不了，也停不下来。缺的是四样：入口协议、一轮的目标与停止条件、预算、固定的每周动作。本文补这四样。明确不解决：判定怎么算（[evaluation.md](evaluation.md)）、卡要记什么（[records.md](records.md)）、单个 skill 内部的执行规则（各 skill 正文）。
+自演进会持续运行，还会改自己。没有边界就审计不了，也停不下来。入口协议、一轮的目标与停止条件、预算、固定的每周动作是四件必须写清的事。判定怎么算（[evaluation.md](evaluation.md)）、卡要记什么（[records.md](records.md)）、单个 skill 内部的执行规则（各 skill 正文）不在本文。
 
 ## 2 最小可执行模型
 
@@ -35,9 +35,9 @@
 | 每周批审收尾的检查 | 系统自动 | 知识库的覆盖缺口与结构问题 |
 | 深度轮（全库观测） | 人显式要求 | 跨轮聚合：归因聚类、容量、重跑未做的条目、指标漂移 |
 
-内容流程收尾只执行 `evolve-check`，它只记录信号，不产 EV 卡、不跑 RSI、不跑验证门。只有用户显式发起深度全库体检时，才走 `/skill:self-evolve`；深度轮只分诊候选，不自动执行 RSI。
+内容流程收尾只执行 `evolve-check`，它只记录信号，不产 EV 卡、不跑实验、不跑验证门。只有用户显式发起深度全库体检时，才走 `/skill:self-evolve`；深度轮只归类候选，不自动执行实验。
 
-部署可以声明演进角色：`sleuth.config.yaml` 的 `evolution.role`，读端 `scripts/evolve_mode.py`。`maintainer` 先落信号，行为质量进 RSI、内容缺口进 ingest，不自动产 EV 卡；`signal-only` 只落信号、不跑实验；`off` 只留一条跳过记录。只做内容沉淀的下游部署用 `signal-only`：本地卡号会与上游号段重号，冲突无法机械解决。
+部署可以声明演进角色：`sleuth.config.yaml` 的 `evolution.role`，读端 `scripts/evolve_mode.py`。`maintainer` 先落信号，行为质量进实验、内容缺口进 ingest，不自动产 EV 卡；`signal-only` 只落信号、不跑实验；`off` 只留一条跳过记录。只做内容沉淀的下游部署用 `signal-only`：本地卡号会与上游号段重号，冲突无法机械解决。
 
 ### 3.2 运行模式、授权与停止
 
@@ -45,10 +45,10 @@
 
 | 模式 | 用户语义 | 各授权级别怎么处理 | 人审时机 |
 |---|---|---|---|
-| `default`（默认） | 自动跑，关键改动攒批给我审 | `auto` 即时合入；`review` 与 `dual` 攒批 | 轮末或批边界，提一个批 PR |
+| `default`（默认） | 自动跑，关键改动攒批给我审 | `auto` 只在 `auto_merge.enabled=true` 时自动合入，当前为 false，按 `review` 批审；`review` 与 `dual` 攒批 | 轮末或批边界，提一个批 PR |
 | `hands-off` | 我信这个 scope 的判断，全自动跑，做完给我 PR 审 | 三个级别都按预授权连续执行，事中不打断 | 目标完成或批边界，提一个批 PR |
 
-不指定时按 `default`。`hands-off` 需要明确要求，并且有三条硬前提：每个行为改动有 signal/RSI 证据（高风险另有授权卡）；每个改动独立 commit、可以逐条 revert；验证先于合入。
+不指定时按 `default`。`hands-off` 需要明确要求，并且有三条硬前提：每个行为改动有 signal/实验证据（高风险另有授权卡）；每个改动独立 commit、可以逐条 revert；验证先于合入。
 
 运行模式决定一轮里人审什么时候发生；授权级别决定这次改动要不要签字；人工介入等级（默认第 2 档）决定谁有权合入、人多久看一次结果。三者不是一回事。
 
@@ -56,7 +56,7 @@
 
 | 级别 | 适用 | 合入方式 | 补充 |
 |---|---|---|---|
-| `auto` | 低风险、可逆、可机械验证 | 自动合入，仍产生完整的 PR 与 commit，CI 是强制检查 | 月度抽审，发现错误就回滚并撤销该类授权 |
+| `auto` | 低风险、可逆、可机械验证 | 只有 `auto_merge.enabled=true` 时自动合入；当前不启用，按 `review` 批审 | 月度抽审，发现错误就回滚并撤销该类授权 |
 | `review` | 判断性、中风险 | 人审合入 | 审一条约 30 秒 |
 | `dual` | 高风险、结构、不可逆 | 双签合入 | 改 active reference、triage 结构、skill 骨架、新 skill 立项走这一级 |
 
@@ -104,32 +104,43 @@
 |---|---|
 | 批处理、升格、去重、结算、算分、退休 | `/skill:knowledge-groom` |
 | 组装本期读数 | `python3 scripts/metrics_snapshot.py --kind live`，人复核后写 `metrics/timeline.d/` |
+| 产出现场读数 | `python3 scripts/metrics_field.py --apply`，写 `metrics/field.d/<部署>-<时间>.yaml` 并随 PR 提交 |
 | 批量拉取上游 issue | `/skill:issue-ingest` |
 | 补 issue 评测样本 | `/skill:eval-ingest`（底层 `sample ingest-issues`；补答案用 `sample set-answer`，审候选用 `sample review`） |
 | 跑一次体检 | `python3 scripts/evolution_health.py` |
-| 评审一项改进 | `python3 scripts/ev_measure.py <卡号> --run` |
+| 评审一项改进 | `python3 scripts/ev_measure.py <卡号> --run --record`（PASS 写进卡的 `measure_evidence`；会改 tracked 卡，在 worktree 里跑并随 PR 提交） |
 | 查看算法适配器 | `python3 scripts/evolve.py experiment list`；按 target 解析用 `experiment resolve --target skill` |
+| 查看搜索循环 | `python3 scripts/evolve.py loop list`；`loop show --loop <搜索循环名>` |
+| 跑搜索循环或多臂实验 | `loop init/next/apply/result`；`experiment arms init/next/apply/result` |
 | 看完整 metrics 体检 | `python3 scripts/evolve.py health --json`（只读；`--check` 有 fail 退出 1，broken 退出 2；不带 `--check` 的读数命令仍退出 0，与 `metrics_health.py` 一致） |
 | 记录一个 baseline 提案 | `python3 scripts/evolve.py experiment propose --target skill --component <组件> --summary <一句话>`（只写本地实验记录，不跑模型、不合入） |
 | 查看本地实验记录 | `python3 scripts/evolve.py experiment records --limit 10` |
-| 记录 subagent 对照实验 | 显式进入 RSI：`experiment request` → `experiment flow` → `experiment show` |
-| agent-native GEPA | 状态机 `scripts/agent_gepa.py`；不接官方 gepa 库，不依赖外部 endpoint |
+| 记录 subagent 对照实验 | 显式进入实验：`experiment request` → `experiment flow` → `experiment show` |
+| agent-native GEPA | 搜索循环实现 `scripts/evolve/loops/gepa.py`；`scripts/agent_gepa.py` 是旧入口薄包装；不接官方 gepa 库，不依赖外部 endpoint |
 | 增量 trace 归因 | `python3 scripts/evolve.py traces sync`；`traces status` 看 snapshot/状态 |
 | 知识使用效率 | `python3 scripts/evolve.py knowledge-usage evaluate/compare`；只读 usage JSON，不改 case |
 | 真实 pilot 编排 | `pilot prepare/collect`；创建隔离 candidate worktree、写 baseline/candidate 任务清单、收集 trace/输出 |
 | candidate apply | `candidate validate/apply/rollback/diff`；在隔离 git worktree 应用单个 skill region Patch，不改主检出 |
 | 源码访问效率 | `python3 scripts/evolve.py source-usage from-trace/evaluate/compare`；只读 trace/usage，不下载源码 |
-| RSI 多源计划 | `python3 scripts/evolve.py rsi plan`（trace/metrics/replay → 归因/region/实验 spec）；`--replay .s2-replay` 读 issue 回放结果失败；`rsi status` 读回；agent 回写用 `rsi attribute/select --state <plan> --file <json>` |
+| 实验多源计划 | `python3 scripts/evolve.py rsi plan`（trace/metrics/replay → 归因/region/实验 spec）；`--replay .s2-replay` 读 issue 回放结果失败；`rsi status` 读回；agent 回写用 `rsi attribute/select --state <plan> --file <json>` |
 | holdout 隔离 | issue/issue 回放导入与手工 sample 新建/复核/升格都按 `eval/holdout.yaml` 的 issue 号拒绝；不把封存样本吸进候选池 |
 | 全库观测轮 | `/skill:self-evolve` |
 
 只跑新增样本，不每周跑全量；判定那一次才跑全量。读数包含六项：可评样本数、最近一次全量回放的命中率、单次回放成本、距上次收尾检查的天数、未执行的检查命令数、内容体检的越界项。没测过的项写「未测」，不补零。
 
+在线评估只产生现场读数与信号，离线评估才在固定样本池上判 conclusion；两者之间的样本晋升要复核，边界见 [evaluation.md](evaluation.md) 2.1。
+
 维护者每周只看一个入口：`python3 scripts/evolve.py run`（面板或脚本用 `--json`）。它不跑模型、不写库，只根据样本队列、结论、`sleuth.config.yaml 的 evolution.policy` 和 metrics 给出 `next_actions`：候选待审、field 评估样本不足、test 不足或未抽、尚无结论、core 回归不足；同时给出 candidate/field/test 计数、按 `stratum` 的分层计数与 warnings（例如候选缺答案、某层 test 不足）。`samples.strata` 配每层目标；`draw-test` 按目标层补齐。
+
+没有 field 反馈、外部 trace 或 `impact.yaml` 时，读数里的缺项记 `unknown`，不补 0；回归冒烟仍可跑（`stage plan/run/report --record`），质量判定停在小池并记 `insufficient`。新卡标 `validated` 前必须先跑一次 `ev_measure --run --record`，没跑的卡只能算待办。
 
 trace 归因的幂等状态在 `.s2-replay/evolve/trace-state.json`：键是 `(source_id, trace_id, content_sha256, attribution_schema)`；同内容同 schema 跳过，trace 内容变化或 schema 升级才重算。`snapshot_id` 由当前活跃 trace 集合再哈希，用来判断状态是否对应当前 trace 集。`traces sync` 会把归因组件映射到 `regions.py` 的可变异区；没有匹配就空，不猜。未来 collector 实现 `TraceSource` 并换 `source_id`，不复制归因/状态机。
 
-metrics 的消费分两跳：诊断只写本地 trace；`trace_entry_activity.py --apply` 把现场使用折成 `metrics/entry-activity.d/<周>.yaml` 并更新共享游标，`metrics_snapshot.py --kind live` 在周界组装 `metrics/timeline.d/<期号>.yaml`；groom/PR 提交这些 tracked 源和生成物，原始 trace 与 `metrics/entry-activity.local/` 不上仓。`evolve run/brief` 只读 `metrics/timeline.yaml`、`gates.yaml`、`skill-exec-log.yaml` 和 `entry-activity/<部署>.yaml`，缺文件标 unavailable，不补零，也不把本地明细当中心数据。读 `gates.yaml` 的 `freshness` 判 live/structural 是否过期；过期或不可用会进 `next_actions`，提醒先跑 `trace_entry_activity --apply`/`metrics_snapshot`，不把旧读数当现状。
+metrics 的消费分三步。诊断只写本地 trace；`trace_entry_activity.py --apply` 把现场使用折成 `metrics/entry-activity.d/<周>.yaml` 并更新共享游标；`metrics_snapshot.py --kind live` 在周界组装 `metrics/timeline.d/<期号>.yaml`；`metrics_field.py --apply` 产出一份只带比率与分母的现场读数，供中心按部署看趋势。groom/PR 提交这些 tracked 源，原始 trace、`metrics/entry-activity.local/` 与 `.local/field-state.json` 不上仓。
+
+`evolve run/brief` 只读 `metrics/timeline.yaml`、`gates.yaml`、`skill-exec-log.yaml` 和 `entry-activity/<部署>.yaml`。缺文件标 unavailable，不补零，也不把本地明细当中心数据。
+
+读 `gates.yaml` 的 `freshness` 判断 live/structural 是否过期。过期或不可用会进 `next_actions`，提醒先跑 `trace_entry_activity --apply` 与 `metrics_snapshot`，不把旧读数当现状。
 
 维护者入口收敛到 `/skill:self-evolve`；skill 先调 `evolve run`，再按 `next_actions` 分支：
 
@@ -201,6 +212,7 @@ S2 校准集的 selection 与 test 分离是规模条件：池子撑不起两半
 | 5 复审与退休 | 按记录与分数改内容或存续 | `knowledge-groom` 的复审步骤 |
 | 6 索引重建 | 合入后由主干 job 重建；PR 不提交生成物 | `scripts/rebuild_generated.py`、`scripts/index_read_cost.py` |
 | 7 组装本期读数 | 只在周界那一次 | `scripts/metrics_snapshot.py` |
+| 8 现场读数上报 | 每次知识整理收尾 | `scripts/metrics_field.py --apply` |
 
 「降置信」不是单独一步：分数由第 4 步算出来，低分就是降置信的结果；第 5 步做内容层的事。
 
@@ -257,8 +269,8 @@ S2 校准集的 selection 与 test 分离是规模条件：池子撑不起两半
 
 ### 5.1 已落地
 
-- 三个入口：`skills/evolve-check/SKILL.md`（只记信号）、`skills/self-evolve/SKILL.md`（深度分诊）、`skills/knowledge-groom/SKILL.md`（每周批审）；重型 RSI 只由显式选择候选后进入。
-- 部署级演进模式：`sleuth.config.yaml` 的 `evolution.role` 与 `scripts/evolve_mode.py`。
+- 三个入口：`skills/evolve-check/SKILL.md`（只记信号）、`skills/self-evolve/SKILL.md`（归类与候选）、`skills/knowledge-groom/SKILL.md`（每周批审）；重型实验只由显式选择候选后进入。
+- 部署级演进角色：`sleuth.config.yaml` 的 `evolution.role` 与 `scripts/evolve_mode.py`。
 - 积压水位、合入点回写与单一分子实现：`scripts/ev_proposal.py --waterline`、`--mark-merged --from-prs`。
 - 内容流程执行记录与聚合进 timeline。
 - 季度自评的载体目录：`proposals/reviews/`（目录与放行规则已定，内容仍空）。
@@ -289,11 +301,11 @@ S2 校准集的 selection 与 test 分离是规模条件：池子撑不起两半
 | 收尾伴随评估 | `skills/evolve-check/SKILL.md` |
 | 深度观测轮 | `skills/self-evolve/SKILL.md` |
 | 每周批审 | `skills/knowledge-groom/SKILL.md` |
-| 演进模式 | `scripts/evolve_mode.py`、`sleuth.config.yaml` 的 `evolution.role` |
+| 演进角色 | `scripts/evolve_mode.py`、`sleuth.config.yaml` 的 `evolution.role` |
 | 积压水位与合入点 | `scripts/ev_proposal.py --waterline`、`--mark-merged --from-prs` |
-| 周读数 | `scripts/metrics_snapshot.py --kind live`、`scripts/build_timeline.py` |
+| 周读数 | `scripts/metrics_snapshot.py --kind live`、`scripts/build_timeline.py`；现场读数 `scripts/metrics_field.py --apply`、`scripts/build_field.py` |
 | 体检 | `scripts/evolution_health.py`、`proposals/gates.yaml` |
-| 评审把手 | `scripts/ev_measure.py --run`、`--audit` |
+| 评审把手 | `scripts/ev_measure.py --run --record`、`--audit` |
 | 执行记录 | `scripts/log_skill_exec.py`、`scripts/tail_exec_log.py` |
 | 归因聚合 | `scripts/component_tally.py` |
 | 会话与任务状态 | `proposals/sessions/`、`proposals/tasks/`（运行时件） |
@@ -302,4 +314,4 @@ S2 校准集的 selection 与 test 分离是规模条件：池子撑不起两半
 ## 7 外部参考
 
 - [NanmiCoder/dsh-agent-teams](https://github.com/NanmiCoder/dsh-agent-teams)：多 agent 协作的运行时与活动面板，提供成员树、任务图、实时状态与历史归档，数据源是 `<workspace>/.agent-teams/<teamId>/`。它只覆盖会话直播里的 agent 执行部分；卡流转、指标与任务总览仍需自建。它属于执行载体，不是自演进工程本身。
-- [SkillOpt](https://github.com/microsoft/SkillOpt)：把优化对象从模型参数换成文本，并保留一份跨轮累积的 meta-skill。策略记忆与它同源，本设计不引入它的代码或运行时。外部工作的完整对照在 [evaluation.md](evaluation.md) 与设计附录 H。
+- [SkillOpt](https://github.com/microsoft/SkillOpt)：把优化对象从模型参数换成文本，并保留一份跨轮累积的 meta-skill。本设计不引入它的代码或运行时；快更新（按批次小改文本）按同一机制在 `scripts/evolve/loops/skillopt.py` 实现，慢更新（跨 epoch 写长期指导）与 meta-skill 未实现。外部工作的完整对照在 [evaluation.md](evaluation.md) 与设计附录 H。
