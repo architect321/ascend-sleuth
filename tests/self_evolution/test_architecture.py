@@ -1,7 +1,6 @@
 """架构边界：核心不 import CLI/适配器/旧脚本，不打印，不各自实现统计与状态机。"""
 
 import ast
-import sys
 import unittest
 from pathlib import Path
 
@@ -16,10 +15,13 @@ PURE_MODULES = (
     "statistics.py",
     "decision.py",
     "pools.py",
-    "ports.py",
+    "usage.py",
+    "errors.py",
 )
 ALL_MODULES = [path.name for path in sorted(PACKAGE.glob("*.py"))]
-IO_MODULES = ("samples.py", "records.py", "policy.py", "cli.py")
+# 拆包后的所有模块（含子包）；依赖方向与网络/模型禁用的扫描面用它。
+ALL_PACKAGE_FILES = sorted(PACKAGE.rglob("*.py"))
+IO_MODULES = ("samples.py", "records.py", "policy.py", "cli/__init__.py", "inputs.py")
 ADAPTER_MODULES = [
     path.name for path in sorted(ADAPTERS_DIR.glob("*.py"))
 ]
@@ -27,10 +29,20 @@ ADAPTER_MODULES = [
 # ImportBoundaryTest 守。
 ADAPTER_LEGACY_MAP = {
     "replay.py": "s2_replay",
-    "evidence.py": "verify_evidence",
-    "cards.py": "ev_proposal",
     "health.py": "evolution_health",
     "issues.py": "issue_filter",
+}
+
+# 包外的 scripts 级原语：以 ``scripts/`` 在 sys.path 为前提（入口 scripts/evolve.py
+# 已保证）。新增一条外向依赖必须在这里登记，否则本测试报红——依赖方向不能靠
+# 读代码发现。
+ALLOWED_SCRIPT_PRIMITIVES = {
+    "_fs": {"samples.py", "rsi.py", "trace_state.py", "adapters/issues.py"},
+    "exec_log_path": {"cli/common.py", "trace_source.py", "adapters/metrics.py"},
+    "sleuth_config": {"cli/common.py", "cli/policy.py", "policy.py", "store/config.py"},
+    # 按时间窗读会话日志（token 成本）：与面板的 trace_entry_activity 共用一套窗口口径，
+    # 不在 evolve 里复制第二份日志解析。函数内惰性 import，不拖慢其它入口。
+    "trace_entry_activity": {"knowledge_usage.py"},
 }
 
 FORBIDDEN = (
@@ -87,12 +99,13 @@ class PackageLayoutTest(unittest.TestCase):
         required = {
             "__init__.py", "contracts.py", "object_types.py", "metrics.py",
             "statistics.py", "decision.py", "pools.py", "policy.py",
-            "samples.py", "records.py", "ports.py", "runner.py", "cli.py",
+            "samples.py", "records.py", "runner.py",
         }
         self.assertEqual(required - set(ALL_MODULES), set())
+        self.assertTrue((PACKAGE / "cli" / "__init__.py").exists())
         self.assertEqual(
             {"__init__.py", "s2.py", "arena.py", "replay.py",
-             "evidence.py", "cards.py", "health.py", "issues.py"} - set(ADAPTER_MODULES),
+             "health.py", "issues.py"} - set(ADAPTER_MODULES),
             set(),
         )
         self.assertTrue((ROOT / "scripts" / "evolve.py").exists())
@@ -104,10 +117,80 @@ class PackageLayoutTest(unittest.TestCase):
         self.assertLessEqual(len(text.splitlines()), 30)
 
 
+class ErrorTaxonomyTest(unittest.TestCase):
+    def test_every_package_error_inherits_evolve_error(self):
+        offenders = []
+        for path in PACKAGE.rglob("*.py"):
+            if path.name == "errors.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ClassDef) or not node.name.endswith("Error"):
+                    continue
+                bases = [getattr(base, "id", getattr(base, "attr", "")) for base in node.bases]
+                if "EvolveError" not in bases:
+                    offenders.append(f"{path.relative_to(PACKAGE)}:{node.lineno}:{node.name}")
+        self.assertEqual(offenders, [])
+
+
+class InterfaceDisciplineTest(unittest.TestCase):
+    def test_no_cross_module_private_imports(self):
+        """跨模块只走公开接口；私有 helper 留在自己的模块里。"""
+        offenders = []
+        for path in PACKAGE.rglob("*.py"):
+            rel = path.relative_to(PACKAGE).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ImportFrom):
+                    continue
+                module = node.module or ""
+                if node.level == 0 and not module.startswith("evolve"):
+                    continue
+                for alias in node.names:
+                    if alias.name.startswith("_") and not alias.name.startswith("__"):
+                        offenders.append(f"{rel}:{node.lineno}:{alias.name}")
+        self.assertEqual(offenders, [])
+
+
+class ExternalDependencyTest(unittest.TestCase):
+    def test_only_registered_scripts_primitives_are_imported(self):
+        scripts_dir = ROOT / "scripts"
+        # 同名包目录（scripts/evolve/）优先解析成包，不算包外原语。
+        primitives = {path.stem for path in scripts_dir.glob("*.py")
+                      if not (scripts_dir / path.stem).is_dir()}
+        for path in PACKAGE.rglob("*.py"):
+            rel = path.relative_to(PACKAGE).as_posix()
+            for module in imported_modules(path):
+                top = module.split(".")[0]
+                if top not in primitives:
+                    continue
+                allowed = ALLOWED_SCRIPT_PRIMITIVES.get(top, set())
+                self.assertIn(
+                    rel, allowed,
+                    f"{rel} imports scripts/{top}.py without registering it in "
+                    f"ALLOWED_SCRIPT_PRIMITIVES",
+                )
+
+    def test_registered_primitives_are_actually_used(self):
+        allowlist = {}
+        for path in PACKAGE.rglob("*.py"):
+            rel = path.relative_to(PACKAGE).as_posix()
+            for module in imported_modules(path):
+                top = module.split(".")[0]
+                if top in ALLOWED_SCRIPT_PRIMITIVES:
+                    allowlist.setdefault(top, set()).add(rel)
+        for name, modules in ALLOWED_SCRIPT_PRIMITIVES.items():
+            self.assertEqual(
+                allowlist.get(name, set()), set(modules),
+                f"ALLOWED_SCRIPT_PRIMITIVES[{name!r}] is stale; actual importers: "
+                f"{sorted(allowlist.get(name, set()))}",
+            )
+
+
 class ImportBoundaryTest(unittest.TestCase):
     def test_non_cli_modules_do_not_import_cli_adapters_or_old_scripts(self):
         for name in ALL_MODULES:
-            if name in ("cli.py", "__init__.py"):
+            if name == "__init__.py":
                 continue
             modules = imported_modules(PACKAGE / name)
             for forbidden in FORBIDDEN:
@@ -118,7 +201,7 @@ class ImportBoundaryTest(unittest.TestCase):
                 )
 
     def test_no_network_or_model_dependency(self):
-        for path in [PACKAGE / name for name in ALL_MODULES] + [ROOT / "scripts" / "evolve.py"]:
+        for path in ALL_PACKAGE_FILES + [ROOT / "scripts" / "evolve.py"]:
             for module in imported_modules(path):
                 root = module.split(".")[0]
                 self.assertNotIn(root, NETWORK_OR_MODEL, f"{path.name} imports {module}")
@@ -132,7 +215,7 @@ class ImportBoundaryTest(unittest.TestCase):
 
     def test_core_modules_do_not_import_adapters(self):
         for name in ALL_MODULES:
-            if name in ("cli.py", "__init__.py"):
+            if name == "__init__.py":
                 continue
             modules = imported_modules(PACKAGE / name)
             self.assertFalse(
@@ -157,7 +240,7 @@ class PurityTest(unittest.TestCase):
     def test_pure_core_does_not_print(self):
         for name in ALL_MODULES:
             tree = ast.parse((PACKAGE / name).read_text(encoding="utf-8"))
-            if name == "cli.py":
+            if name == "cli_usage.py":
                 continue
             self.assertEqual(calls_to(tree, "print"), [], f"{name} must not print")
 
@@ -190,14 +273,6 @@ class PurityTest(unittest.TestCase):
                     if isinstance(target, ast.Name) and target.id == "STATUS_TRANSITIONS":
                         definitions.append(path.name)
         self.assertEqual(definitions, ["pools.py"])
-
-    def test_ports_only_protocols(self):
-        tree = ast.parse((PACKAGE / "ports.py").read_text(encoding="utf-8"))
-        classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
-        self.assertTrue(classes)
-        for node in classes:
-            bases = [getattr(base, "id", getattr(base, "attr", "")) for base in node.bases]
-            self.assertIn("Protocol", bases, f"{node.name} must be a Protocol")
 
 
 if __name__ == "__main__":

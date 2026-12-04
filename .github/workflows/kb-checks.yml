@@ -289,6 +289,10 @@ jobs:
       # 只跑前者会把「源写错了但生成物忠实照搬」判绿。
       - run: python3 scripts/verify_entry_activity.py
       - run: python3 scripts/build_entry_activity.py --check
+      # 现场读数：源（metrics/field.d/，一台部署一份全量累计快照）与生成物
+      # （metrics/field.yaml）。同一个脚本里先验源再验生成物（行形状 / 部署是否登记 /
+      # 白名单字段 / 生成物与源一致），与上两条的分工同形。
+      - run: python3 scripts/build_field.py --check
 
   proposal-audit:
     needs: changes
@@ -569,6 +573,11 @@ jobs:
       - run: node scripts/build_panel_bundle.js --check
       - run: node scripts/check_panel_bundle.js
       - run: node scripts/check_panel_bundle.js --selftest-dsh
+      # 面板 host 的公共逻辑一致性：四份 Python 桥、两份 YAML 子集解析、两份主检出解析，
+      # 以及索引行与 Python 侧共用的 fixture。没有共享模块时，这条检查代替源码复用。
+      - run: node scripts/panel_parity_check.js
+      # copilot 的浏览器半是生成物：源在 client-src/，产物逐字节校验。
+      - run: node dsh-plugins/dsh-sleuth-copilot/build.mjs --check
       # RPC 探针自测：自带假服务器把五条判定各走一遍（正常 / 信封不合法 / 处理函数报错 /
       # 面板侧降级 / 路由没在服务），不需要真 DSH；真机那一次要 DSH 在跑，不进 CI。
       - run: node scripts/panel_rpc_probe.js --selftest
@@ -586,13 +595,16 @@ jobs:
       # 全部打桩（进程内假服务替代真接口），不需要 DSH，也不需要内网实例；真机那一次按插件 README 走。
       - run: node scripts/check_vllm_kb.js
       # 诊断状态条（独立包）的两层冒烟：
-      # ① 浏览器半用最小 React 替身跑四个面、收起偏好、写入参数与台账键盘；
+      # ① 浏览器半用最小 React 替身跑四个面、收起偏好、写入参数与记录视图的键盘操作；
       # ② Host 半走真实 shell → Python → JSON，写操作只在临时目录的 trace 副本上做，仓库不被改。
       # CI 里没有 gh，上游能力位会报未就绪——冒烟只断言它是布尔值，不依赖本机登录态。
       # 整页包的知识库子页：状态、同步源、两个开关、保存与失败降级（假 ctx，不联网）。
       - run: node dsh-plugins/dsh-sleuth-panels/test/knowledge-tab-smoke.mjs
       - run: node dsh-plugins/dsh-sleuth-copilot/test/render-smoke.mjs
       - run: node dsh-plugins/dsh-sleuth-copilot/test/host-smoke.mjs
+      # 自动收尾：插件失败摘要 + 面板失败项读模型（sweep-log 缺失时走插件状态兜底）。
+      - run: node dsh-plugins/dsh-sleuth-autoclose/test/host-smoke.mjs
+      - run: node dsh-plugins/dsh-sleuth-panels/test/autoclose-failure-smoke.mjs
       # 独立整页包 canvas：client 半是 `build.mjs` 从 client-src 拼出的生成物，先判产物与源一致；
       # 四条测试覆盖 host 读 traces（YAML 解析、路径穿越拒绝、RPC 信封）、布局引擎、页面渲染
       # 与注册面（main 的 key `sleuth-canvas` + sidebar.panellist 同 id）。不需要 DSH。

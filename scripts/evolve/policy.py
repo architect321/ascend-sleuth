@@ -14,10 +14,12 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 from .algorithms.registry import ALGORITHMS
+from .targets.base import DEFAULT_TARGET
 from .targets.registry import TARGETS, get_target
-from .stages import get_stage
+from .stages import DEFAULT_STAGES, get_stage
 from .decision import DECISION_METHODS
 from .metrics import DEFAULT_METRICS
+from .errors import EvolveError
 
 AUTONOMY_LEVELS = ("A0", "A1", "A2", "A3", "A4", "A5")
 OBJECTIVE_PRIMARY = ("case_hit", "root_cause", "rubric")
@@ -74,26 +76,23 @@ DEFAULTS: Dict[str, Any] = {
         "double_label": 10,
     },
     "experiment": {
-        "target": "skill",
+        "target": DEFAULT_TARGET,
         "algorithm": "baseline",
-        "stages": {
-            "attribute": "attribute.trace_rule",
-            "select_region": "select.region_hardcount",
-            "select_candidate": "select.best",
-            "propose": "propose.agent",
-            "judge": "judge.subagent",
-            "gate": "gate.paired",
-        },
+        "recipe": "",
+        "loop": "",
+        "loops": {},
+        "stages": dict(DEFAULT_STAGES),
         "budget": {},
         "seed": 0,
     },
 }
 
 # 自由形态映射：键由部署决定，值仍逐项校验。
-_FREE_FORM = {"autonomy.overrides", "samples.strata", "experiment.budget"}
+_FREE_FORM = {"autonomy.overrides", "samples.strata", "experiment.budget",
+             "experiment.loops"}
 
 
-class PolicyError(ValueError):
+class PolicyError(EvolveError, ValueError):
     """策略文件缺失、含未知键或非法取值。"""
 
 
@@ -299,6 +298,61 @@ def validate_policy(policy: Dict[str, Any]) -> None:
         if not isinstance(experiment.get("budget"), dict):
             errors.append("experiment.budget must be an object")
         _validate_int(experiment.get("seed"), "experiment.seed", errors, minimum=0)
+        recipe = experiment.get("recipe", "")
+        if not isinstance(recipe, str):
+            errors.append("experiment.recipe must be a string")
+        loop = experiment.get("loop", "")
+        if not isinstance(loop, str):
+            errors.append("experiment.loop must be a string")
+        if isinstance(recipe, str) and recipe and isinstance(loop, str) and loop:
+            errors.append("experiment.recipe and experiment.loop are mutually exclusive")
+        elif loop:
+            try:
+                from .loops import get_loop
+                get_loop(loop)
+            except ValueError as exc:
+                errors.append(f"experiment.loop: {exc}")
+        loops = experiment.get("loops", {})
+        if not isinstance(loops, dict):
+            errors.append("experiment.loops must be an object")
+        else:
+            from .loops import get_loop, param_errors
+            from .loops.budget import BUDGET_KINDS
+            for name, conf in loops.items():
+                try:
+                    spec = get_loop(str(name))
+                except ValueError as exc:
+                    errors.append(f"experiment.loops.{name}: {exc}")
+                    continue
+                if not isinstance(conf, dict):
+                    errors.append(f"experiment.loops.{name} must be an object")
+                    continue
+                unknown = set(conf) - {"params", "budget"}
+                if unknown:
+                    errors.append(
+                        f"experiment.loops.{name} has unknown keys: {sorted(unknown)}"
+                    )
+                params = conf.get("params", {})
+                if not isinstance(params, dict):
+                    errors.append(f"experiment.loops.{name}.params must be an object")
+                else:
+                    for error in param_errors(spec, params):
+                        errors.append(f"experiment.loops.{name}.params: {error}")
+                budget = conf.get("budget", {})
+                if not isinstance(budget, dict):
+                    errors.append(f"experiment.loops.{name}.budget must be an object")
+                else:
+                    for key, value in budget.items():
+                        if key not in BUDGET_KINDS:
+                            errors.append(
+                                f"experiment.loops.{name}.budget.{key} is not a budget kind"
+                            )
+                        elif value is not None and (
+                            not isinstance(value, int) or isinstance(value, bool) or value < 1
+                        ):
+                            errors.append(
+                                f"experiment.loops.{name}.budget.{key} must be a positive integer or null"
+                            )
 
     rubrics = policy.get("rubrics")
     if not isinstance(rubrics, dict):
@@ -329,14 +383,26 @@ def _load_raw(raw: Any, source: str) -> Dict[str, Any]:
     return policy
 
 
-def load_config_policy(config: Dict[str, Any], profile: Optional[str] = None) -> Dict[str, Any]:
-    """从 sleuth.config.yaml 的 evolution.policy + profile 读取策略。"""
+def load_config_policy(config: Dict[str, Any], profile: Optional[str] = None,
+                       pipeline: Optional[str] = None) -> Dict[str, Any]:
+    """从 sleuth.config.yaml 的 evolution.policy + profile 读取策略。
+
+    ``pipeline`` 直传预设名（CLI ``--pipeline``），优先级高于全局
+    ``evolution.pipeline``；profile 携带的 ``pipeline`` 键再次之下。
+    """
     import sleuth_config as SC
     try:
         raw = SC.policy_for(config, profile)
-        pipeline = SC.pipeline_for(config)
+        # profile 可携带 pipeline 键选择流水线预设；它只做预设选择，
+        # 不进策略校验（profile 的其余键仍走 policy_for 的深合并）。
+        pipeline_name = pipeline
+        if pipeline_name is None and profile:
+            profile_def = (config.get("evolution") or {}).get("profiles", {}).get(profile) or {}
+            pipeline_name = profile_def.get("pipeline")
+        raw.pop("pipeline", None)
+        exp_pipeline = SC.pipeline_for(config, pipeline_name)
         experiment = raw.setdefault("experiment", {})
-        experiment["stages"] = pipeline["stages"]
+        experiment["stages"] = exp_pipeline["stages"]
     except SC.ConfigError as exc:
         raise PolicyError(str(exc)) from exc
     return _load_raw(raw, str(config.get("_source") or SC.CONFIG_NAME))

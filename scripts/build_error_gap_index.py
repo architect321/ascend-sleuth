@@ -20,12 +20,12 @@
 
 import argparse
 import re
-import sys
 from pathlib import Path
 
 import yaml
 
 from _stdio import write_text_lf
+from _cli import main_entry
 
 OUT_REL = "errors/_code-gaps.yaml"
 
@@ -137,7 +137,7 @@ def render(refs: Path) -> str:
 #
 # 本文件的两个作用，都只做一次动作：
 #   ① **检索跳板**：错误表未命中 → 按本表查一行 → 直接打开 `seen_in` 指的故障模式词条；
-#   ② **覆盖债台账**：哪些码"官方表没有行但我们有事实"被显式列出，而不是散落在各种 miss 里。
+#   ② **覆盖债记录**：哪些码"官方表没有行但我们有事实"被显式列出，而不是散落在各种 miss 里。
 #
 # **不是第二份错误码表**：本文件不复制 meaning/fix（那是 seen_in 词条的内容，抄一遍必漂移）。
 # 它只记"这个码在哪能看到"，即一次跳转。
@@ -203,7 +203,4 @@ def main():
 
 
 if __name__ == "__main__":
-    from _stdio import pin_utf8_stdio
-
-    pin_utf8_stdio()
-    sys.exit(main())
+    raise SystemExit(main_entry(main))

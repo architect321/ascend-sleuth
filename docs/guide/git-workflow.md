@@ -50,6 +50,10 @@ git worktree remove ../ascend-sleuth-s<session>
 
 worktree 与 detached HEAD 不自动合并。worktree 里通常在做提 PR 的分支改动，合入 `main` 会把它带进提交。
 
+上游会带上、本机同名且未跟踪的文件或目录会让 `git merge --ff-only` 整次中止。同步在合并前先算出这批路径。`proposals/signals/` 下的文件按相对路径移进主检出的 `.local/kb-sync-archive/<时间戳>/`，再合并；回执给出归档文件数与目录。
+
+这批以外的同名文件或目录不挪动，本次不合并，结果里报 `untracked-collision` 与文件名。`--show` 不联网也能算出这批路径，面板据此在点同步前预告。
+
 续接只 fetch、不合并：诊断正在进行，合并会改当前工作区，可能换掉结论所在的那一版。要看远端有没有合入这单用过的 case，用续接里的漂移检查（`kb_drift.py`，它先让 `kb_sync.py` fetch 一次）或 `python3 scripts/kb_sync.py --show`（只读，不联网）。
 
 同源校验比较 host 与 path：`git remote get-url <sync.remote>` 要与归属仓（`identity.remote`，默认 `origin`）一致。`--show` 打出「归属仓 <名字>（<URL>）· 解析：是 / 否 · 同源：是 / 否」。
@@ -129,15 +133,15 @@ fetch 失败时标 `kb_sync: failed`，原因写进 `kb_sync_reason`。
 追加型共享源（两边都写，且同一仓内多人同周并发追加）：`metrics/entry-activity.d/`。
 它与「两边都写」的差别在追加的粒度：一周一个文件、一行一条自包含记录（每行带 `deployment`），配了 `merge=union`——同周并发时各人各写各的行、两侧都留住，行序不影响结果（前提是「一行一条」，见 `.gitattributes` 的注释）。读端按 `deployment` 分组，一个部署出一份生成物 `metrics/entry-activity/<部署>.yaml`，不跨部署合并：合并两侧的行只解决同部署的并发，两份部署的计数不会被加成一条排行。它与 `metrics/timeline.d/` 一样按自然周命名，一个文件里可能装两个部署的行。
 
-追加型（一信号一文件，跨部署不冲突）：`proposals/signals/`。
-文件名是内容哈希，不是序号——两个部署各写各的文件，不会撞号；同名文件表示同一条信号，只追加 `occurrences` 与 `last_seen`。`signal-only` 部署用它交接收尾信号；`maintainer` 也先写信号，再按分诊进入 RSI。本目录只放信号、证据与出处。
+追加型（一信号一文件，跨部署不冲突）：`proposals/signals/`（落在主检出，周批收进 PR）。
+文件名是内容哈希，不是序号——两个部署各写各的文件，不会撞号；同名文件表示同一条信号，只追加 `occurrences` 与 `last_seen`。`signal-only` 部署用它交接收尾信号；`maintainer` 也先写信号，再按分诊进入实验。本目录只放信号、证据与出处。
 
-每部署一份（不参与合并）：`sleuth.config.yaml`、`metrics/timeline.d/`、`metrics/timeline.yaml`、`ingest-state.json`、`reference-ingest-state.json`、`eval/scorecard.yaml`、`.github/CODEOWNERS`（owner 名单各仓不同）。
-冲突时保留本仓那份。同期名的指标文件也按本仓处理——两份部署的读数混进一条趋势线本身不成立。
+每部署一份（不参与合并）：`sleuth.config.yaml`、`metrics/timeline.d/`、`metrics/timeline.yaml`、`metrics/field.d/`、`metrics/field.yaml`、`ingest-state.json`、`reference-ingest-state.json`、`eval/scorecard.yaml`、`.github/CODEOWNERS`（owner 名单各仓不同）。
+冲突时保留本仓那份。同期名的指标文件也按本仓处理——两份部署的读数混进一条趋势线本身不成立。现场读数同样按仓分家：fork 自己的 `metrics/field.d/` 不随上游合并，上游的报告也不进 fork 的现场趋势。没有部署登记表；部署集合来自报告本身。中心仓与 fork 的差别在累积面：中心仓在同一个仓里累积各部署的报告（各 PR 各加各的），fork 只在同步时保留本仓那份。部署标识在用户配置 `~/.config/ascend-sleuth/deployment-id`，不进 git。
 `sleuth.config.yaml` 声明这个部署的演进角色（`evolution.role`：`maintainer` / `signal-only` / `off`），
 读端只有 `scripts/evolve_mode.py`；fork 与上游的取值不同，改它属于本仓的部署配置，不是机制改动。
 
-生成物（重新生成，不逐行解）：`knowledge/_index.yaml` 与 `knowledge/_index/`、`triage-tree.yaml`、`references/_summary-index.yaml`、`references/_procedure-index.yaml` 与 `references/_procedure-index/`、`metrics/entry-activity/`（一个部署一份，由 `scripts/build_entry_activity.py` 从源重建）。
+生成物（重新生成，不逐行解）：`knowledge/_index.yaml` 与 `knowledge/_index/`、`triage-tree.yaml`、`references/_summary-index.yaml`、`references/_procedure-index.yaml` 与 `references/_procedure-index/`、`metrics/entry-activity/`（一个部署一份，由 `scripts/build_entry_activity.py` 从源重建）、`metrics/field.yaml`（由 `scripts/build_field.py` 从现场报告重建）。
 
 本节没列到的路径按只接收处理；要写它就先在本节加一行。`metrics/entry-activity.d/` 属上面新增的「追加型共享源」一档，不适用只接收。
 
@@ -152,7 +156,7 @@ idea 卡（`proposals/ideas/`）是机制账本，归上游。两条原因：
 
 fork 负载类型的机制缺口写进 MR 描述或 issue，由维护者拿到上游产卡。内容产出（补 case、补词条、扩错误码家族、从 case 归纳 reference）不产卡；EV 卡只用于高风险授权，见 `skills/evolve-check/SKILL.md` 与 `skills/self-evolve/SKILL.md`。fork 长期无法访问上游、又确实需要本地决策档案时，用与上游不重叠的号段或前缀，并让该目录归 fork 独占——复用 `proposals/ideas/` 的号段会让重号问题原样保留。
 
-**这条规则由声明承载，不靠记性**：fork 在自己的 `sleuth.config.yaml` 里写 `evolution.role: signal-only`，evolve-check 收尾与深度轮都先读它（`scripts/evolve_mode.py`）。不设时缺省 `maintainer`（上游行为）；fork 要显式声明 `signal-only`，否则收尾会按维护者路径处理。`signal-only` 下信号照记、执行记录照落，只把"该走 RSI"的结论改成写进信号台账或 MR 描述。
+**这条规则由声明承载，不靠记性**：fork 在自己的 `sleuth.config.yaml` 里写 `evolution.role: signal-only`，evolve-check 收尾与深度轮都先读它（`scripts/evolve_mode.py`）。不设时缺省 `maintainer`（上游行为）；fork 要显式声明 `signal-only`，否则收尾会按维护者路径处理。`signal-only` 下信号照记、执行记录照落，只把"该走实验"的结论改成写进信号记录或 MR 描述。
 
 ### Skill 自包含边界（SKILL.md 与 docs/ 的引用关系）
 
@@ -233,7 +237,7 @@ python3 scripts/rebuild_generated.py --sync --dry-run
 1. 机器字段保持词法：YAML 枚举字段（`layer`/`status`/`method`/`authorization` 等）不做中文替换——它们是脚本与 CI 的契约；
 2. 人读 prose 首次出现即解码：docs 论证文字、EV 卡 prose 字段、PR body、批审摘要、报告里，代号第一次出现写"含义（代号）"或"代号〔含义〕"，之后才允许裸用；高危字母（E/T/G/EV/Phase，及 A/M/O/P+数字）与落地 Phase 系列裸用即歧义，首次出现必解码；
 3. 审读面优先：批量审 / PR 审读用解码渲染（`scripts/render_review_summary.py --card/--diff/--scan`，词表 `docs/glossary.yaml`），源文件不变——人审读渲染视图，不裸读 diff；渲染出的未登记代号告警即"先登记再使用"的自我约束；
-4. 新增代号先登记，并同时定它的生存范围：`docs/glossary.yaml`（机器数据，唯一权威）里每条带 `scope` 字段——`["*"]` 只给领域语汇（分层 L1–L3、反馈通道 S1–S3、平台与 skill 名）；记账号（roadmap 事项 A/E/M/O/P、治理缺口 G、触发信号 T、落地阶段 Phase）只在各自的计划文档里裸用，机制文档 / PR body / EV 卡 prose 要引用就写中文含义。旧做法要求"在 docs/evolution.md 顶部指代速查表补一行"——那张表已删（它把术语表变成了代号登记处，且把"起新代号"从需要理由变成需要登记）；
+4. 新增代号先登记，并同时定它的生存范围：`docs/glossary.yaml`（机器数据，唯一权威）里每条带 `scope` 字段——`["*"]` 只给领域语汇（分层 L1–L3、反馈通道 S1–S3、平台与 skill 名）；记账号（roadmap 事项 A/E/M/O/P、治理缺口 G、触发信号 T、落地阶段 Phase）只在各自的计划文档里裸用，机制文档 / PR body / EV 卡 prose 要引用就写中文含义。旧做法要求在机制入口页顶部维护指代速查表——那张表已删（它把术语表变成了代号登记处，且把"起新代号"从需要理由变成需要登记）；
 5. 越界用途可查：`python3 scripts/render_review_summary.py --scan docs/ README.md CONTEXT.md`（可传目录）会报三类——未登记代号、越界用途（新人可见面单列并优先清理，其余按文件计数可增量清理）、以及词表冲突。`docs/adr/` 与 `proposals/` 是只追加的档案，豁免越界检查（不追溯改历史）；
 6. 同形冲突登记而不改名：`A1/A2/A3` 同时是设计公理、roadmap 事项与平台代号前缀，`P0` 同时是优先级与（易混的）流程事项族——这类冲突在词表里各自登记、用 `scope` 消歧，不靠改历史编号（改编号会打烂只追加档案里的引用）。新增代号前先查是否已有同形；
 7. 跨文档引用不写裸小节号：引用别处的小节写 `文件名 §N` 或直接写小节标题，不写裸 `§N`（读者不知道是哪篇；且小节号会随文档重排失效——仓库里现存约 100 处这类引用，属历史欠账，见 EV-2026-052 残留）。不硬门化：无"复发 ≥2 次"的证据，不满足检查准入三条件；
@@ -269,7 +273,14 @@ draft(inbox/) ─► triaged(三分类标签) ─► reviewed(人审) ─► mer
 
 高风险双签：
 
-高风险清单与 `skills/knowledge-groom/SKILL.md` 保持一致：新建 `common/` 权威记录、修改 `expected`、修改 `fix_on_mismatch`、修改 `compat` 区间、条目的排序分数被 `score_override` 手动覆盖。
+高风险清单与 `skills/knowledge-groom/SKILL.md` 保持一致：
+
+- 新建 `common/` 权威记录
+- 新建框架命名空间
+- 修改 `expected`
+- 修改 `fix_on_mismatch`
+- 修改 `compat` 区间
+- 条目的排序分数被 `score_override` 手动覆盖
 
 落地步骤：
 
@@ -367,7 +378,7 @@ python3 scripts/rebuild_generated.py --check
 
 判据的独立性只有一条标准：改动者不能靠"写文字"通过它。PR 里的命题（success_criteria 达成、无回归、断言全过）多由制造改动的同一过程写成，而 CI 检查的是内部自洽（索引新鲜度、YAML 合法性、模板结构齐全）——因此"CI 绿 + 测试过"对"该不该合"的信息量接近于零，reviewer 会被逼在"开全文"与"直接批"之间二选一（`mechanism/records.md` §3.1 把这一失效形态命名为"橡皮图章"）。
 
-改动侧义务：行为质量改动带 RSI 实验的 measure；高风险 EV 卡只记录授权与回滚。reviewer 侧动作：
+改动侧义务：行为质量改动带受控实验的 measure；高风险 EV 卡只记录授权与回滚。reviewer 侧动作：
 
 ```
 python3 scripts/ev_measure.py <card-id> --run    # 打印判据命令 + 期望，执行并比对
@@ -392,11 +403,11 @@ python3 scripts/ev_measure.py --audit            # 全库盘点：可复现 / �
 
 | 改动面 | 模式与档 | 上限 |
 |---|---|---|
-| `scripts/**`、`dsh-plugins/**`、`.github/workflows/**`、`metrics/gates.yaml`、`eval/**`、`tests/**`、`proposals/**`、`triage-tree*`、`docs/guide/git-workflow.md`、`docs/spec/**`、`docs/mechanism/**` | 判断性预核，脚本/机制档 | 1 轮对抗 + 1 轮回应；最多 5 条；正文 ≤ 6000 字符 |
+| `scripts/**`、`dsh-plugins/**`、`.github/workflows/**`、`metrics/gates.yaml`、`eval/**`、`tests/**`、`proposals/**`（`proposals/signals/` 除外，见机器自检行）、`triage-tree*`、`docs/guide/git-workflow.md`、`docs/spec/**`、`docs/mechanism/**` | 判断性预核，脚本/机制档 | 1 轮对抗 + 1 轮回应；最多 5 条；正文 ≤ 6000 字符 |
 | `knowledge/**`、`references/**` | 判断性预核，内容档 | 1 轮；最多 3 条；正文 ≤ 3000 字符 |
 | `docs/**`（除上一行）、`skills/**`、五类 PR 模板、`README.md`、`CLAUDE.md`、`AGENTS.md`、`CONTEXT.md` | 判断性预核，文档档 | 1 轮；最多 3 条；正文 ≤ 3000 字符 |
 | 带 `kb/high-risk` 标签 | 按脚本/机制档 | 同第 1 行 |
-| `metrics/timeline.d/`、`metrics/entry-activity.d/`、`assets/`、`sleuth.config.yaml`、`.gitignore` | 机器自检，不派会话 | 只跑该面的 `--check` |
+| `metrics/timeline.d/`、`metrics/entry-activity.d/`、`assets/`、`proposals/signals/`、`sleuth.config.yaml`、`.gitignore` | 机器自检，不派会话 | 只跑该面的 `--check` |
 | 其余路径（含 `.github/CODEOWNERS`、根目录未列出的文件） | 按脚本/机制档兜底 | 同第 1 行 |
 
 一个 PR 同时碰到多档时按最高一档做。路径判不准时按脚本/机制档做（`precheck.py` 的默认）。

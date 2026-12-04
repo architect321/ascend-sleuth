@@ -17,6 +17,7 @@
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -36,7 +37,7 @@ from exec_log_path import resolve_traces
 # attribution（误诊归因）：反馈 not_resolved 后读 trace 判定 case 错 / 执行错——归因比指标
 #   的数据源（metrics.md「执行-误诊归因比」），无此落点则该指标无法统计。
 #   注意：attribution 事件的 component 字段（执行错归因下沉，diagnose SKILL 写入）的
-#   聚合统计由 scripts/component_tally.py 按需聚合承担（归因事件入 trace——无常驻台账表，
+#   聚合统计由 scripts/component_tally.py 按需聚合承担（归因事件入 trace——无常驻记录表，
 #   docs/mechanism/pipeline §2）——本脚本只计 verdict 分布（case_error/execution_error 汇总指标），
 #   不重复统计 component，避免双源口径漂移。component 字段不会被词表检查拦截（非 action）。
 # `attribution_kind` → 归因比的两个桶。生产端写的是 execution|improvement|design
@@ -83,13 +84,84 @@ KNOWN_OUTCOMES = {"hit", "miss", "skipped"}
 # source_analysis 的验证结果（--verify 的三种收尾）：hit/miss 是跑了；skipped 是没跑。
 KNOWN_VERIFY = {"hit", "miss", "skipped"}
 
-# external_lookup 的 capability 固定词表（与 skills/diagnose/references/diagnosis-trace.md 一致）：
-#   versioned-code  按版本或镜像定位源码（vllm_kb_code）
-#   upstream-fix    修复链、要给「已修复 / 升级即可」的依据（vllm_kb_fix）
-#   manual-doc      手册原文（vllm_kb_doc）
-#   image-to-text   截图转文字（vllm_kb_ocr）
-# 词表外取值 → 分布统计会漏掉这一类，此处确定性检出。
-KNOWN_CAPABILITIES = {"versioned-code", "upstream-fix", "manual-doc", "image-to-text"}
+# external_lookup 的 capability 枚举：**登记在 references/_types.yaml 的
+# external_capabilities**（工具词条用 content.capability 声明自己属于哪一种），
+# 这里从那份数据读，不在代码里维护第二份。读不到 = 配置缺失：返回空集，于是任何
+# capability 都会被判成词表外取值，显式报出来而不是静默放过。
+def _load_external_capabilities():
+    path = Path(__file__).resolve().parents[1] / "references" / "_types.yaml"
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return set()
+    vals = doc.get("external_capabilities")
+    return {str(v) for v in vals} if isinstance(vals, list) else set()
+
+
+KNOWN_CAPABILITIES = _load_external_capabilities()
+
+def normalize_framework(value) -> str:
+    """框架名归一：大小写、下划线、前后空格不影响对账（词法错误不制造假阳性）。"""
+    return str(value or "").strip().lower().replace("_", "-")
+
+
+def _load_capability_frameworks(root=None) -> dict:
+    """能力 → 该能力词条声明的适用框架（同源数据：references/tools/**）。
+
+    读取端不判断"该不该用 vllm-kb"这类大类问题；它只对账。与校验端同一套入口规则：
+    跳过 `_` 前缀文件/目录（`_archive` 除外），只认 active 与 deprecated；同名能力
+    优先 active，没有 active 才回退 deprecated——否则一份 draft 或归档副本会改写映射。
+    """
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    tools = base / "references" / "tools"
+    active, archived = {}, {}
+    if not tools.exists():
+        return {}
+    for path in sorted(tools.rglob("*.yaml")):
+        parts = path.relative_to(tools).parts
+        if path.name.startswith("_") or any(
+                part.startswith("_") and part != "_archive" for part in parts[:-1]):
+            continue
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(doc, dict) or doc.get("status") not in ("active", "deprecated"):
+            continue
+        content = doc.get("content") if isinstance(doc.get("content"), dict) else {}
+        cap = content.get("capability")
+        applies = doc.get("applies_to") if isinstance(doc.get("applies_to"), dict) else {}
+        frameworks = applies.get("frameworks")
+        if not (isinstance(cap, str) and isinstance(frameworks, list) and frameworks):
+            continue
+        target = active if doc.get("status") == "active" else archived
+        # 同名能力只取第一条（排序稳定）；重复由 verify_references 报。
+        target.setdefault(cap, {normalize_framework(x) for x in frameworks if str(x).strip()})
+    for cap, fws in archived.items():
+        active.setdefault(cap, fws)
+    return active
+
+
+def _load_known_frameworks(root=None, capability_map=None) -> set:
+    """已知框架值域：知识库的目录名（训练/推理两侧）+ 工具词条声明过的值。
+
+    只在这个值域内对账。检测到 `vllm-asend` 这类拼写错误时沉默——读取端是事后
+    探测器，不是闸门；把"错拼"报成"外部能力越界"会让读者改错地方。
+    """
+    base = Path(root) if root else Path(__file__).resolve().parents[1]
+    known = set()
+    for side in ("training", "inference"):
+        d = base / "knowledge" / side
+        if d.is_dir():
+            known |= {normalize_framework(x.name) for x in d.iterdir() if x.is_dir()}
+    caps = CAPABILITY_FRAMEWORKS if capability_map is None else capability_map
+    for fws in caps.values():
+        known |= set(fws)
+    return known
+
+
+CAPABILITY_FRAMEWORKS = _load_capability_frameworks()
+KNOWN_FRAMEWORKS = _load_known_frameworks(capability_map=CAPABILITY_FRAMEWORKS)
 
 # 顶层 external_evidence（会话级，一次写定）：工具在不在。
 # on = 有工具；off = 没装或工具行关着。开了但服务挂了仍写 on，那是事件级 skipped。
@@ -124,6 +196,7 @@ KNOWN_KB_MERGE = {"ff-only", "none"}
 
 # triage miss 归类用的 token 判据见 scripts/_lexical.py（单一事实源：rank_candidates.py 共用同一组模式）
 from _lexical import has_lexical_signal  # noqa: E402
+from _cli import main_entry
 
 
 def load_states(root: Path, traces_dir: Optional[Path] = None):
@@ -173,40 +246,17 @@ def ns_map_from_index(root: Path) -> dict:
     return m
 
 
-def main():
-    import argparse
-    ap = argparse.ArgumentParser(description="从 traces/*.yaml 计算 metrics")
-    ap.add_argument("--emit-yaml", action="store_true",
-                    help="额外输出 YAML 快照骨架（人复核后 append 进 metrics/timeline.yaml）")
-    ap.add_argument("--emit-yaml-only", action="store_true",
-                    help="只输出 YAML（块末的 periods 片段，不带人读 markdown）——供 "
-                         "scripts/metrics_snapshot.py 组合快照时取诊断侧那一块")
-    ap.add_argument("--root", default=None,
-                    help="仓库根（默认：脚本上两级）。**traces/ 是各检出各一份的运行时件**——"
-                         "在 worktree 里跑本脚本读不到主检出的 trace，需显式传主检出根；"
-                         "metrics_snapshot.py 会自动解析并标注读的是哪一份")
-    ap.add_argument("--traces-dir", default=None,
-                    help="显式指定 traces/ 目录（默认由 resolve_traces(root) 解析到主检出）。"
-                         "用于单元测试的合成 trace 与「读另一份检出」的场景；不传即保持共享侧语义")
-    ap.add_argument("--kb-baseline", action="store_true",
-                    help="附加知识基线切片（RFC #432）：按 trace 顶层 kb_behind（落后 / 最新 / "
-                         "unknown）分组给解决率，并给 kb_merge: ff-only 的触发率。默认输出不变；"
-                         "切片只进人读输出与 --json，不进 --emit-yaml 快照（live 字段白名单见 "
-                         "verify_metrics.py 的 LIVE_FIELDS）")
-    ap.add_argument("--source-usage", action="store_true",
-                    help="附加源码取用切片：source_analysis 的仓、版本、fetch_exit、verify 汇总。"
-                         "只进人读输出与 --json，不进 --emit-yaml 快照")
-    ap.add_argument("--json", action="store_true",
-                    help="只输出 JSON（机器读）。与 --kb-baseline / --source-usage 同用时含对应字段")
-    args = ap.parse_args()
+def _load_inputs(root: Path, traces_dir: Optional[Path] = None):
+    """读侧：case 索引映射 + traces 状态列表。参数显式传入，不读全局。"""
+    return ns_map_from_index(root), load_states(root, traces_dir)
 
-    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
-    by_case = ns_map_from_index(root)
-    states = load_states(root, Path(args.traces_dir) if args.traces_dir else None)
-    if not states:
-        print("未找到任何 traces/*.yaml。先跑 /skill:diagnose 产生 trace。")
-        return
 
+def _compute_metrics(states: list, by_case: dict):
+    """算侧：trace 状态 → (指标 mapping, 渲染明细)。
+
+    纯计算，不打印、不读盘。`by_case` 只用于命中 case 的归属与置信度分布。
+    明细里的每个值都是 `m` 之外的原始计数（违规列表、各切片的分母等），渲染侧只读它。
+    """
     n = len(states)
     routed_ok = routed_total = 0
     tier2_hit = 0
@@ -254,6 +304,8 @@ def main():
     external_calls = []
     capability_bad = []
     external_outcome_bad = []
+    # 外部能力用在它声明不适用的框架上：读取端对账，不改写入端
+    external_framework_bad = []
     external_evidence = {}
 
     # 按类命中（metrics.md 定义）：每个 category 的 Tier2 命中 session / 该 category session
@@ -265,6 +317,8 @@ def main():
     # 执行-误诊归因比（metrics.md 定义）：attribution 事件 verdict 分布——case 错 vs 执行错。
     # 归因由 diagnose 在反馈 not_resolved 后读 trace 判定（SKILL 硬要求），此处只统计落点。
     attr = {"case_error": 0, "execution_error": 0}
+    # 先验依据失败（fix_basis）单列：它不进 case/execution 比，但要能看出发生过
+    fix_basis_attribs = 0
     # triage miss 两类（EV-2026-110）——两类同形就没法判断"该不该补词"，这里把它们分开记
     miss_lex, miss_sem, miss_unrec, miss_notriage = [], [], [], []
 
@@ -397,6 +451,16 @@ def main():
                 if cap and cap not in KNOWN_CAPABILITIES:
                     capability_bad.append(f"{st.get('session_id', '?')}: {cap!r}")
                 out = t.get("outcome")
+                # 能力适用面对账：hit/miss 才算"用了"；skipped 不查（可能是按规则跳过）。
+                # 框架缺失或 unknown 不报（旧单不回填），只在对得上/对不上时给结论。
+                if cap in CAPABILITY_FRAMEWORKS and out in ("hit", "miss"):
+                    declared = CAPABILITY_FRAMEWORKS[cap]
+                    fw = normalize_framework(st.get("detected_framework"))
+                    if fw in KNOWN_FRAMEWORKS and fw not in declared:
+                        external_framework_bad.append(
+                            f"{st.get('session_id', '?')}: capability {cap!r} 只声明适用 "
+                            f"{sorted(declared)}，本单 detected_framework={st.get('detected_framework')!r}"
+                        )
                 if out and out not in KNOWN_OUTCOMES:
                     external_outcome_bad.append(f"{st.get('session_id', '?')}: {out!r}")
                 if out == "skipped":
@@ -405,6 +469,11 @@ def main():
                         external_outcome_bad.append(f"{st.get('session_id', '?')}: skipped reason={reason!r}")
                 external_calls.append(str(cap) if cap else "?")
             elif a == "attribution":
+                # 先验依据失败（attribution_scope: fix_basis）走 component_tally 的 prior_basis，
+                # 不进执行-误诊归因比：这里比的是 case 错 vs 执行错，先验词条错不是这两类。
+                if t.get("attribution_scope") == "fix_basis":
+                    fix_basis_attribs += 1
+                    continue
                 # 两种键都认：规范写 `verdict`，而生产端实际写的是 `attribution_kind`——
                 # 只读 `verdict` 时这条腿恒为 0（实测 7 条归因事件里 4 条写 attribution_kind、
                 # 3 条两个键都没有），而「0」在读数上与「没有归因问题」同形。
@@ -548,31 +617,238 @@ def main():
         # 外部查证：工具在不在（顶层）与按 capability 的调用次数；取值越界单列。
         "external_evidence": external_evidence or None,
         "external_lookups": {c: external_calls.count(c) for c in sorted(set(external_calls))} or None,
-        "external_record_violations": (capability_bad + external_outcome_bad)[:5] or None,
-        "external_record_violations_total": len(capability_bad) + len(external_outcome_bad),
+        "external_record_violations": (capability_bad + external_outcome_bad + external_framework_bad)[:5] or None,
+        "external_record_violations_total": (len(capability_bad) + len(external_outcome_bad)
+                                             + len(external_framework_bad)),
     }
-    # 知识基线切片（RFC #432）：只在显式 --kb-baseline 时进读数，默认输出格式不变。
-    # 它不进 `--emit-yaml` 快照——`verify_metrics.py` 的 LIVE_FIELDS 是白名单，新字段
-    # 塞进去会被下一期校验拦下；要进 timeline 需另开一张卡同时改白名单与 schema 文档。
-    kb_baseline = {
+
+    detail = {
+        "n": n,
+        "tier2_hit": tier2_hit,
+        "routed_ok": routed_ok,
+        "routed_total": routed_total,
+        "misdiagnosed": misdiagnosed,
+        "cat_total": cat_total,
+        "cat_hit": cat_hit,
+        "attr": attr,
+        "fix_basis_attribs": fix_basis_attribs,
+        "scores": scores,
+        "n_low": n_low,
+        "fb": fb,
+        "complete": complete,
+        "vocab_total": vocab_total,
+        "vocab_bad": vocab_bad,
+        "stop_reason_unrecorded": stop_reason_unrecorded,
+        "parallel_group_events": parallel_group_events,
+        "considered_candidates_events": considered_candidates_events,
+        "record_bad": record_bad,
+        "miss_lex": miss_lex,
+        "miss_sem": miss_sem,
+        "miss_unrec": miss_unrec,
+        "miss_notriage": miss_notriage,
+        "ref_hits": ref_hits,
+        "ref_resolved": ref_resolved,
+        "ref_platforms": ref_platforms,
+        "ref_purposes": ref_purposes,
+        "purpose_bad": purpose_bad,
+        "ref_outcomes": ref_outcomes,
+        "outcome_bad": outcome_bad,
+        "external_framework_bad": external_framework_bad,
+        "source_events": source_events,
+        "source_repos": source_repos,
+        "source_refs": source_refs,
+        "source_fetch_exits": source_fetch_exits,
+        "source_verify": source_verify,
+        "source_unrecorded": source_unrecorded,
+        "source_fail_by_repo": source_fail_by_repo,
+        "source_bad": source_bad,
+        "kb_groups": kb_groups,
+        "kb_merge_ff": kb_merge_ff,
+        "kb_merge_total": kb_merge_total,
+    }
+    return m, detail
+
+
+def _attribution_ref_ids(ev: dict) -> list:
+    out = []
+    for key in ("ref_ids", "ref_id", "ref"):
+        val = ev.get(key)
+        if isinstance(val, str) and val.strip():
+            out.append(val.strip())
+        elif isinstance(val, list):
+            out.extend(str(x).strip() for x in val if str(x).strip())
+    return out
+
+
+def _iso_week_of(value) -> str:
+    """trace 的 updated_at/ended_at/created_at → ISO 周；解析不出返回空串。"""
+    text = str(value or "")
+    if not text:
+        return ""
+    try:
+        d = datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return ""
+    iso = d.isocalendar()
+    return f"{iso[0]}-W{iso[1]:02d}"
+
+
+def session_attribution(root: Path, traces_dir: Optional[Path] = None):
+    """逐 session 的误诊归因（现场读数用）。
+
+    现场报告里的条目归因**从 trace 现算**，不写进条目行：归因事件可能晚于 feedback 到达，
+    而行是追加式的、无法回写；把归因放进每轮的现算状态，晚到的结论下一轮自然覆盖。
+    `fix_basis` 按 session 去重（同一 ref 在一个 session 里只算一次）。
+
+    返回 `{session_file_stem: {case, verdict, conflict, fix_refs, week}}`。
+    """
+    base = Path(traces_dir) if traces_dir else resolve_traces(Path(root))
+    out = {}
+    for f in sorted(base.glob("*.yaml")):
+        try:
+            st = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            continue
+        # 归因对象是**实际误诊的那个 case**：从 `feedback` 的 outcome 取，不是从 hit 取。
+        # hit 只说明这一单命中了哪个 case；同一个 session 里可能有多次 hit，而误诊的对象
+        # 以 feedback 事件为准。没有 not_resolved / partial 的 session 不产生归因。
+        misdiag_cases = []
+        for ev in (st.get("trace") or []):
+            if not isinstance(ev, dict):
+                continue
+            if (ev.get("action") == "feedback"
+                    and ev.get("outcome") in ("not_resolved", "partial")
+                    and ev.get("case")):
+                misdiag_cases.append(str(ev["case"]))
+        if not misdiag_cases:
+            continue
+        case_id = misdiag_cases[-1]
+        verdicts = []
+        fix_refs = set()
+        for ev in (st.get("trace") or []):
+            if not isinstance(ev, dict) or ev.get("action") != "attribution":
+                continue
+            if ev.get("attribution_scope") == "fix_basis":
+                comp = str(ev.get("component") or "")
+                if comp.startswith("reference:"):
+                    rid = comp.split(":", 1)[1].strip()
+                    if rid:
+                        fix_refs.add(rid)
+                fix_refs.update(_attribution_ref_ids(ev))
+                continue
+            v = ev.get("verdict") or ATTRIBUTION_KIND_MAP.get(ev.get("attribution_kind"))
+            if v in ("case_error", "execution_error"):
+                verdicts.append(v)
+        week = (_iso_week_of(st.get("updated_at")) or _iso_week_of(st.get("ended_at"))
+                or _iso_week_of(st.get("created_at")))
+        out[f.stem] = {
+            "case": case_id,
+            "verdict": verdicts[-1] if verdicts else None,
+            "conflict": 1 if len(set(verdicts)) > 1 else 0,
+            "fix_refs": sorted(fix_refs),
+            "week": week,
+        }
+    return out
+
+
+def session_metrics(root: Path, traces_dir: Optional[Path] = None):
+    """逐 session 算指标（现场读数用）：复用 `_compute_metrics`，不另立一套口径。
+
+    为什么必须逐 session：现场读数要把每台部署的计数记在本地状态里——晚到的回报只改一个
+    session 的结论，删掉的 trace 不能把历史一起抹掉。跨 session 求和与状态管理由调用方
+    （`metrics_field.py`）负责，本函数只保证"每个 session 的指标与周批算出来的同一套"。
+
+    返回 `(rows, errors)`：`rows` 是 `[(session_file_stem, metrics)]`，`errors` 是解析失败的
+    如实记录（不静默丢单）。
+    """
+    base = Path(traces_dir) if traces_dir else resolve_traces(root)
+    by_case = ns_map_from_index(root)
+    rows, errors = [], []
+    for f in sorted(base.glob("*.yaml")):
+        try:
+            st = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{f.name}: {e}")
+            continue
+        m, _detail = _compute_metrics([st], by_case)
+        rows.append((f.stem, m))
+    return rows, errors
+
+
+def _compute_kb_baseline(kb_groups: dict, kb_merge_ff: int, kb_merge_total: int) -> dict:
+    """算侧：知识基线切片（RFC #432）→ `--kb-baseline` 的 JSON 字段。"""
+    return {
         "resolution": {g: dict(kb_groups[g]) for g in ("behind", "current", "unknown")},
         "merge": {"ff_only": kb_merge_ff, "total": kb_merge_total},
     }
-    if args.kb_baseline:
-        m["kb_baseline"] = kb_baseline
-    if args.source_usage:
-        m["source_usage"] = {
-            "events": source_events,
-            "repos": dict(sorted(source_repos.items())) or None,
-            "refs": dict(sorted(source_refs.items())) or None,
-            "fetch_exits": {str(code): count for code, count in sorted(source_fetch_exits.items())} or None,
-            "verify": dict(sorted(source_verify.items())) or None,
-            "unrecorded": {k: v for k, v in source_unrecorded.items() if v} or None,
-            "fail_by_repo": ({repo: dict(sorted(slot.items(), key=lambda x: x[0]))
-                              for repo, slot in sorted(source_fail_by_repo.items())} or None),
-            "violations": source_bad[:5] or None,
-            "violations_total": len(source_bad),
-        }
+
+
+def _compute_source_usage(detail: dict) -> dict:
+    """算侧：源码取用切片 → `--source-usage` 的 JSON 字段。"""
+    source_events = detail["source_events"]
+    source_repos = detail["source_repos"]
+    source_refs = detail["source_refs"]
+    source_fetch_exits = detail["source_fetch_exits"]
+    source_verify = detail["source_verify"]
+    source_unrecorded = detail["source_unrecorded"]
+    source_fail_by_repo = detail["source_fail_by_repo"]
+    source_bad = detail["source_bad"]
+    return {
+        "events": source_events,
+        "repos": dict(sorted(source_repos.items())) or None,
+        "refs": dict(sorted(source_refs.items())) or None,
+        "fetch_exits": {str(code): count for code, count in sorted(source_fetch_exits.items())} or None,
+        "verify": dict(sorted(source_verify.items())) or None,
+        "unrecorded": {k: v for k, v in source_unrecorded.items() if v} or None,
+        "fail_by_repo": ({repo: dict(sorted(slot.items(), key=lambda x: x[0]))
+                          for repo, slot in sorted(source_fail_by_repo.items())} or None),
+        "violations": source_bad[:5] or None,
+        "violations_total": len(source_bad),
+    }
+
+
+def _render_markdown(m: dict, detail: dict, kb_baseline: dict, *,
+                     show_kb_baseline: bool = False, show_source_usage: bool = False) -> str:
+    """渲染侧：人读 markdown 概览（指标表 + 周批说明）。"""
+    n = detail["n"]
+    tier2_hit = detail["tier2_hit"]
+    routed_ok = detail["routed_ok"]
+    routed_total = detail["routed_total"]
+    misdiagnosed = detail["misdiagnosed"]
+    cat_total = detail["cat_total"]
+    cat_hit = detail["cat_hit"]
+    attr = detail["attr"]
+    scores = detail["scores"]
+    n_low = detail["n_low"]
+    fb = detail["fb"]
+    complete = detail["complete"]
+    tier3_used = m["tier3"]["used"]
+    tier3_saved = m["tier3"]["saved"]
+    vocab_total = detail["vocab_total"]
+    vocab_bad = detail["vocab_bad"]
+    stop_reason_unrecorded = detail["stop_reason_unrecorded"]
+    parallel_group_events = detail["parallel_group_events"]
+    considered_candidates_events = detail["considered_candidates_events"]
+    record_bad = detail["record_bad"]
+    miss_lex = detail["miss_lex"]
+    miss_sem = detail["miss_sem"]
+    miss_unrec = detail["miss_unrec"]
+    miss_notriage = detail["miss_notriage"]
+    ref_hits = detail["ref_hits"]
+    ref_resolved = detail["ref_resolved"]
+    ref_platforms = detail["ref_platforms"]
+    ref_purposes = detail["ref_purposes"]
+    purpose_bad = detail["purpose_bad"]
+    ref_outcomes = detail["ref_outcomes"]
+    outcome_bad = detail["outcome_bad"]
+    source_events = detail["source_events"]
+    source_repos = detail["source_repos"]
+    source_refs = detail["source_refs"]
+    source_fetch_exits = detail["source_fetch_exits"]
+    source_verify = detail["source_verify"]
+    source_unrecorded = detail["source_unrecorded"]
+    source_fail_by_repo = detail["source_fail_by_repo"]
+    source_bad = detail["source_bad"]
 
     rows = [
         "| 指标 | 值 |",
@@ -614,7 +890,7 @@ def main():
             if record_bad else "")
          + " |"),
     ]
-    if args.kb_baseline:
+    if show_kb_baseline:
         # 两行读数：三组解决率（落后 / 最新 / unknown）与自动合并触发率。
         # 比例都带分母；组内没有样本时写「无样本」，不拿 0 冒充。
         def _fmt_rate(rec):
@@ -667,7 +943,7 @@ def main():
             )
     else:
         rows.append("| reference 引用 | 0——先验知识层刚建立（ADR-0008），trace 尚未积累 reference_lookup 事件 |")
-    if args.source_usage:
+    if show_source_usage:
         if source_events:
             repo_summary = "、".join(f"{repo} {count}" for repo, count in
                                      sorted(source_repos.items(), key=lambda x: -x[1])[:5])
@@ -695,10 +971,10 @@ def main():
                 if source_unrecorded.get(field):
                     rows.append(f"|   未记录{label} | {source_unrecorded[field]} 条（旧 trace 或事件未写字段） |")
             if source_fail_by_repo:
-                detail = "、".join(
+                detail_part = "、".join(
                     f"{repo}（fetch_exit 非零 {slot['fetch_nonzero']} 次、verify 未命中 {slot['verify_miss']} 次）"
                     for repo, slot in sorted(source_fail_by_repo.items()))
-                rows.append(f"|   按仓失败（T12 判据） | {detail} |")
+                rows.append(f"|   按仓失败（T12 判据） | {detail_part} |")
             if source_bad:
                 rows.append(f"|   **字段违规** | {len(source_bad)} 处："
                             f"{'、'.join(source_bad[:5])}"
@@ -707,39 +983,101 @@ def main():
             rows.append("| 源码取用（source_analysis） | 0 条——本批 trace 没有源码分析事件 |")
     # `--emit-yaml-only` 是机器读路径（供 metrics_snapshot.py 组合快照）：不出人读 markdown，
     # 否则调用方要在一堆 markdown 里找 YAML 块（实测会直接解析失败）。
+    return ("\n".join(rows)
+            + "\n\n<!-- metrics 在周批时机汇总（**任何人跑周批时都可做**，不是某个角色的专属动作）：人复核后把这一期写进 metrics/timeline.d/<期号>.yaml，再跑 python3 scripts/build_timeline.py 重建生成物 metrics/timeline.yaml（每期一个源文件，团队共享）。工程师不需要提交 metrics——他们只做诊断（本地 trace）+ 回报 fix 结果（case confidence 走 PR）。小样本比例波动大，解读先看分母。机器可读快照：python3 scripts/trace_metrics.py --emit-yaml -->")
+
+
+def _render_json(m: dict) -> str:
+    """渲染侧：机器读 JSON（None 字段剔除，键按 m 的插入顺序）。"""
+    return json.dumps({k: v for k, v in m.items() if v is not None},
+                      ensure_ascii=False, indent=2)
+
+
+def _build_snapshot(m: dict) -> dict:
+    """渲染侧：`--emit-yaml` 的期快照骨架（可选切片不进 live 白名单）。"""
+    import datetime
+    return {
+        "period": "YYYY-WNN",  # TODO: 填本期（如 2026-W36）；W 周期 ISO 8601
+        "kind": "live",        # live | replay | example（只有 live 参与趋势对比）
+        "title": "本期诊断指标（trace_metrics.py 自动生成，人复核）",
+        "recorded_at": datetime.date.today().isoformat(),
+        "source": "trace_metrics.py 从 traces/*.yaml 自动生成",
+        # kb_baseline 与 source_usage 是可选切片：不进快照（live 字段白名单见
+        # verify_metrics.py），否则显式跑 --kb-baseline/--source-usage --emit-yaml
+        # 会产出被下一期校验拦下的字段。
+        "metrics": {k: v for k, v in m.items()
+                    if v is not None and k not in ("kb_baseline", "source_usage")},
+    }
+
+
+def _render_yaml(snapshot: dict, *, metrics_only: bool = False) -> str:
+    """渲染侧：YAML 快照文本。`metrics_only` 只吐 metrics mapping（机器读路径）。"""
+    if metrics_only:
+        # 机器读路径：只吐 metrics mapping（组合快照的调用方要的就是这一块）
+        return yaml.safe_dump({"metrics": snapshot["metrics"]}, allow_unicode=True,
+                              sort_keys=False, default_flow_style=False)
+    return ("\n--- metrics yaml 快照（复核后 append 进 metrics/timeline.yaml）---\n"
+            + yaml.safe_dump({"periods": [snapshot]}, allow_unicode=True,
+                             sort_keys=False, default_flow_style=False))
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="从 traces/*.yaml 计算 metrics")
+    ap.add_argument("--emit-yaml", action="store_true",
+                    help="额外输出 YAML 快照骨架（人复核后 append 进 metrics/timeline.yaml）")
+    ap.add_argument("--emit-yaml-only", action="store_true",
+                    help="只输出 YAML（块末的 periods 片段，不带人读 markdown）——供 "
+                         "scripts/metrics_snapshot.py 组合快照时取诊断侧那一块")
+    ap.add_argument("--root", default=None,
+                    help="仓库根（默认：脚本上两级）。**traces/ 是各检出各一份的运行时件**——"
+                         "在 worktree 里跑本脚本读不到主检出的 trace，需显式传主检出根；"
+                         "metrics_snapshot.py 会自动解析并标注读的是哪一份")
+    ap.add_argument("--traces-dir", default=None,
+                    help="显式指定 traces/ 目录（默认由 resolve_traces(root) 解析到主检出）。"
+                         "用于单元测试的合成 trace 与「读另一份检出」的场景；不传即保持共享侧语义")
+    ap.add_argument("--kb-baseline", action="store_true",
+                    help="附加知识基线切片（RFC #432）：按 trace 顶层 kb_behind（落后 / 最新 / "
+                         "unknown）分组给解决率，并给 kb_merge: ff-only 的触发率。默认输出不变；"
+                         "切片只进人读输出与 --json，不进 --emit-yaml 快照（live 字段白名单见 "
+                         "verify_metrics.py 的 LIVE_FIELDS）")
+    ap.add_argument("--source-usage", action="store_true",
+                    help="附加源码取用切片：source_analysis 的仓、版本、fetch_exit、verify 汇总。"
+                         "只进人读输出与 --json，不进 --emit-yaml 快照")
+    ap.add_argument("--json", action="store_true",
+                    help="只输出 JSON（机器读）。与 --kb-baseline / --source-usage 同用时含对应字段")
+    args = ap.parse_args()
+
+    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
+    by_case, states = _load_inputs(root, Path(args.traces_dir) if args.traces_dir else None)
+    if not states:
+        print("未找到任何 traces/*.yaml。先跑 /skill:diagnose 产生 trace。")
+        return
+
+    m, detail = _compute_metrics(states, by_case)
+    # 知识基线切片（RFC #432）：只在显式 --kb-baseline 时进读数，默认输出格式不变。
+    # 它不进 `--emit-yaml` 快照——`verify_metrics.py` 的 LIVE_FIELDS 是白名单，新字段
+    # 塞进去会被下一期校验拦下；要进 timeline 需另开一张卡同时改白名单与 schema 文档。
+    kb_baseline = _compute_kb_baseline(detail["kb_groups"], detail["kb_merge_ff"],
+                                       detail["kb_merge_total"])
+    if args.kb_baseline:
+        m["kb_baseline"] = kb_baseline
+    if args.source_usage:
+        m["source_usage"] = _compute_source_usage(detail)
+
+    # `--emit-yaml-only` 是机器读路径（供 metrics_snapshot.py 组合快照）：不出人读 markdown，
+    # 否则调用方要在一堆 markdown 里找 YAML 块（实测会直接解析失败）。
     if args.json:
-        print(json.dumps({k: v for k, v in m.items() if v is not None},
-                         ensure_ascii=False, indent=2))
+        print(_render_json(m))
         return
     if not args.emit_yaml_only:
-        print("\n".join(rows))
-        print("\n<!-- metrics 在周批时机汇总（**任何人跑周批时都可做**，不是某个角色的专属动作）：人复核后把这一期写进 metrics/timeline.d/<期号>.yaml，再跑 python3 scripts/build_timeline.py 重建生成物 metrics/timeline.yaml（每期一个源文件，团队共享）。工程师不需要提交 metrics——他们只做诊断（本地 trace）+ 回报 fix 结果（case confidence 走 PR）。小样本比例波动大，解读先看分母。机器可读快照：python3 scripts/trace_metrics.py --emit-yaml -->")
+        print(_render_markdown(m, detail, kb_baseline,
+                               show_kb_baseline=args.kb_baseline,
+                               show_source_usage=args.source_usage))
 
     if args.emit_yaml or args.emit_yaml_only:
-        import datetime
-        snapshot = {
-            "period": "YYYY-WNN",  # TODO: 填本期（如 2026-W36）；W 周期 ISO 8601
-            "kind": "live",        # live | replay | example（只有 live 参与趋势对比）
-            "title": "本期诊断指标（trace_metrics.py 自动生成，人复核）",
-            "recorded_at": datetime.date.today().isoformat(),
-            "source": "trace_metrics.py 从 traces/*.yaml 自动生成",
-            # kb_baseline 与 source_usage 是可选切片：不进快照（live 字段白名单见
-            # verify_metrics.py），否则显式跑 --kb-baseline/--source-usage --emit-yaml
-            # 会产出被下一期校验拦下的字段。
-            "metrics": {k: v for k, v in m.items()
-                        if v is not None and k not in ("kb_baseline", "source_usage")},
-        }
-        if args.emit_yaml_only:
-            # 机器读路径：只吐 metrics mapping（组合快照的调用方要的就是这一块）
-            yaml.safe_dump({"metrics": snapshot["metrics"]}, sys.stdout,
-                           allow_unicode=True, sort_keys=False, default_flow_style=False)
-        else:
-            print("\n--- metrics yaml 快照（复核后 append 进 metrics/timeline.yaml）---")
-            yaml.safe_dump({"periods": [snapshot]}, sys.stdout, allow_unicode=True,
-                           sort_keys=False, default_flow_style=False)
+        sys.stdout.write(_render_yaml(_build_snapshot(m), metrics_only=args.emit_yaml_only))
 
 
 if __name__ == "__main__":
-    from _stdio import pin_utf8_stdio
-    pin_utf8_stdio()
-    main()
+    raise SystemExit(main_entry(main))

@@ -328,7 +328,7 @@ async function main() {
   // ---- 判决面（2026-09 新增）：首屏必须是判决，不是卡墙 ----
   // 断言的期望值从真实 health JSON 推导，不硬编码判据名/数字——判据会随阈值校准增删。
   const nFails = (health.findings || []).filter(f => f.level === 'fail').length
-  const VERDICT_LABEL = { clean: '本期无阻塞项', violations: '有判据被违反', broken: '体检器失效' }[health.check_verdict]
+  const VERDICT_LABEL = { clean: '本期无阻塞项', violations: '有判据被违反', broken: '体检器失效', incomplete: '数据缺口，结论不可用' }[health.check_verdict]
   expect('判决条：结论用语（' + health.check_verdict + '）', ev.text.includes(VERDICT_LABEL), ev.text.slice(0, 160))
   expect('判决条：报出要处理项数 ' + nFails, new RegExp(nFails + '\\s*项要处理').test(ev.text))
   const covTxt = (health.coverage.gates_evaluated || 0) + '/' + (health.coverage.gates_total || 0)
@@ -507,11 +507,11 @@ async function main() {
   // 全 0 行由面板客户端按同一判据过滤（见 dsh-plugins/ev-panel/panel-client.js 的 TallySection）。
   // 源码层钉住 tally 渲染：全 0 行过滤与 mis 字段名只在有数据的分支才执行，CI 的干净检出
   // 走不到；用源文件断言防止回退成「按 tally.length 占位」或读不存在的 misdiagnoses 字段。
-  expect('tally 行按非零计数过滤，mis 读 trace_mis',
-    /const tallyRows = \(tally \|\| \[\]\)\.filter\(c => \(c\.trace_mis \|\| 0\) > 0 \|\| \(c\.s2_candidate \|\| 0\) > 0\)/.test(evSrc) &&
-    /'mis=' \+ \(c\.trace_mis \|\| 0\)/.test(evSrc))
+  expect('tally 行按非零计数过滤，mis 与先验两列都读',
+    /const tallyRows = \(tally \|\| \[\]\)\.filter\(c => \(c\.trace_mis \|\| 0\) > 0 \|\| \(c\.prior_basis \|\| 0\) > 0 \|\| \(c\.s2_candidate \|\| 0\) > 0/.test(evSrc) &&
+    /'mis=' \+ \(c\.trace_mis \|\| 0\)/.test(evSrc) && /先验=' \+ c\.prior_basis/.test(evSrc))
   const tallyRows = (board && board.tally) || []
-  const tallyHasSignal = tallyRows.some(r => (r.trace_mis || 0) > 0 || (r.s2_candidate || 0) > 0)
+  const tallyHasSignal = tallyRows.some(r => (r.trace_mis || 0) > 0 || (r.prior_basis || 0) > 0 || (r.s2_candidate || 0) > 0)
   if (tallyHasSignal) {
     expect('tally 有归因 → 渲染表格、不出现空态文案',
       !/尚无归因事件/.test(ev.text) && tallyRows.some(r => ev.text.includes(r.id)))
@@ -852,6 +852,7 @@ async function main() {
   const ascSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-client.js'), 'utf8')
   const ascHost = (method) => {
     if (method === 'ascend-traces-list') return { ok: true, sessions: [] }
+    if (method === 'ascend-autoclose-state') return { ok: true, merged: [], last: null, failures: 0, log: [] }
     if (method === 'ascend-metrics-load') return { ok: true, periods }
     if (method === 'ascend-kb-health') return { ok: true, cases: { total: 52, lowConfidence: 12, byCategory: { interrupt: 30, performance: 10, precision: 12 }, byNamespace: { 'inference/vllm-ascend': { total: 46 } } }, references: { total: 95, draftCount: 0, staleCount: 2, byType: { tool: 20, fact: 30 } } }
     if (method === 'ascend-process-health') return { ok: true, total: 11, submitted: 5, promoted: 3, inProgress: 2, resumed: 1, refSessions: 4 }
@@ -1432,6 +1433,114 @@ async function main() {
     }
   }
 
+  // ================= 指标 tab · 现场读数（跨部署） =================
+  console.log('\n[ascend-panel 指标 · 现场读数]')
+  {
+    const hostSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-host.js'), 'utf8')
+    const sliceBetween = (startMarker, endMarker) => {
+      const a = hostSrc.indexOf(startMarker)
+      const b = hostSrc.indexOf(endMarker, a)
+      return (a >= 0 && b > a) ? hostSrc.slice(a, b) : ''
+    }
+    const fieldCode = sliceBetween('function parseFlowValue', 'function parseTimeline')
+      + sliceBetween('function yamlUnescapeDouble', 'const tool = harness.defineTool')
+      + sliceBetween('function parseFieldView', 'async function loadField')
+      + '\nreturn { parseFieldView: parseFieldView };'
+    expect('host 现场读数解析器可抽出（连同它用到的流解析 helper）', fieldCode.includes('function parseFieldView')
+      && fieldCode.includes('function parseInlineMap') && fieldCode.includes('function yamlScalar'))
+    const pf = new Function(fieldCode)()
+    const synthetic = 'as_of: "2026-12-03T10:00:00+08:00"\n'
+      + 'review_window_days: 90\n'
+      + 'deployments:\n'
+      + '  - {id: dep-a, owner: alice, cadence_days: 14, last_report: "2026-12-01T10:00:00+08:00", sessions_total: 2, tier2_hit: 1, routed_accuracy: {ok: 1, total: 1}, misdiagnosis_rate: {ok: 0, total: 1}}\n'
+      + 'weeks:\n'
+      + '  - {week: 2026-W49, deployments: [dep-a], sessions_total: 2, tier2_hit: 1, routed_accuracy: {ok: 1, total: 1}, misdiagnosis_rate: {ok: 0, total: 1}}\n'
+      + 'entries:\n'
+      + '  - {id: CASE-1, selected: 2, loaded: 2, resolved: 1, misdiagnosed: 1, case_error: 1, execution_error: 0, unattributed: 0, attribution_conflict: 0, last_bad_week: 2026-W49, deployments: 1, title: demo}\n'
+      + 'references:\n'
+      + '  - {id: ref-one, lookups: 3, hit: 3, miss: 0, skipped: 0, fix_basis: 1, last_bad_week: 2026-W49, deployments: 1}\n'
+    const view = pf.parseFieldView(synthetic)
+    expect('解析器读出部署与周两个列表', view.deployments.length === 1 && view.weeks.length === 1)
+    expect('嵌套的比率被展开成对象', view.deployments[0].routed_accuracy.ok === 1
+      && view.deployments[0].routed_accuracy.total === 1)
+    expect('周列表里的部署数组保留', JSON.stringify(view.weeks[0].deployments) === '["dep-a"]')
+    expect('条目段读出 case 与 reference', view.entries.length === 1 && view.references.length === 1)
+    expect('复审窗口随生成物带出', view.reviewWindowDays === 90)
+    expect('条目计数被展开成数字', view.entries[0].case_error === 1 && view.references[0].fix_basis === 1)
+    expect('有条目时解析完整性为 ok', view.integrity === 'ok')
+
+    // host 侧数据最小化：逐部署的 id / owner / 指标不出 host。
+    const sanFrom = hostSrc.indexOf('function _ageDaysOf')
+    const sanTo = hostSrc.indexOf('async function loadField')
+    expect('host 现场读数脱敏函数可抽出', sanFrom > 0 && sanTo > sanFrom)
+    const san = new Function(hostSrc.slice(sanFrom, sanTo) + '\nreturn { sanitizeField: sanitizeField };')()
+    const raw = { asOf: '2026-12-03T10:00:00+08:00', reviewWindowDays: 90, stale_days: 14,
+      deployments: [
+        { id: 'dep-a', owner: 'alice', cadence_days: 14, last_report: '2026-12-01T10:00:00+08:00', sessions_total: 2 },
+        { id: 'dep-b', owner: 'bob', cadence_days: 14, last_report: '2026-11-01T10:00:00+08:00', sessions_total: 1 },
+        { id: 'dep-c', owner: 'carol', cadence_days: 14, left_at: '2026-11-01', last_report: null }],
+      weeks: [{ week: '2026-W49', deployments: ['dep-a'], sessions_total: 2 }], entries: [], references: [] }
+    const clean = san.sanitizeField(raw)
+    expect('脱敏后不含 deployments', clean.deployments === undefined)
+    expect('脱敏后覆盖计数正确（报过 3 / 近期 1 / 超期 1）',
+      clean.coverage.registered === 3 && clean.coverage.recent === 1
+      && clean.coverage.stale === 1)
+    expect('周行不带部署 id，只带台数', !('deployments' in clean.weeks[0]) && clean.weeks[0].deployment_count === 1)
+    expect('脱敏结果里不出现 id/owner', !JSON.stringify(clean).includes('dep-a')
+      && !JSON.stringify(clean).includes('alice'))
+    const broken = pf.parseFieldView('deployments:\n  - id: dep-a\nweeks: []\n')
+    expect('有条目却一条没读出来 → 标 unparsed（不是"没有数据"）', broken.integrity === 'unparsed')
+
+    const fieldHost = (m, a) => m === 'ascend-metrics-load'
+      ? { ok: true, periods, field: { ok: true, asOf: '2026-12-03T10:00:00+08:00',
+          coverage: { registered: 1, recent: 1, stale: 0, left: 0 },
+          weeks: [{ week: '2026-W49', deployment_count: 1, sessions_total: 2, tier2_hit: 1,
+            routed_accuracy: { ok: 1, total: 1 }, misdiagnosis_rate: { ok: 0, total: 1 } }],
+          reviewWindowDays: 90,
+          entries: [{ id: 'CASE-1', title: 'demo', category: 'interrupt', selected: 2, loaded: 2,
+            resolved: 1, misdiagnosed: 1, case_error: 1, execution_error: 0, unattributed: 0,
+            attribution_conflict: 0, last_bad_week: '2099-W01', deployments: 1 }],
+          references: [{ id: 'ref-one', lookups: 3, hit: 3, miss: 0, skipped: 0, fix_basis: 1,
+            last_bad_week: '2099-W01', deployments: 1 }] } }
+      : ascHost(m, a)
+    const ftext = (await renderAsync(ascSrc, { sessionId: 'sess-1' }, fieldHost)).text
+    expect('现场读数卡出现', ftext.includes('现场读数'))
+    expect('只出覆盖计数，不列部署与负责人', ftext.includes('台报过') && ftext.includes('台近期上报')
+      && !ftext.includes('dep-a') && !ftext.includes('alice'))
+    expect('按周累计出现', ftext.includes('2026-W49'))
+    expect('比率按分母显示', ftext.includes('误诊 0 / 1') && ftext.includes('路由 1 / 1'))
+    expect('口径写明累计', ftext.includes('累计口径'))
+    expect('待复审列表出现 case 与 reference', ftext.includes('待复审') && ftext.includes('CASE-1')
+      && ftext.includes('ref-one'))
+    expect('case 显示误诊分母与归因', ftext.includes('误诊 1 / 已结局 2') && ftext.includes('case_error 1'))
+    expect('reference 标疑似失效且不算率', ftext.includes('疑似失效') && ftext.includes('fix_basis 1'))
+
+    // 没有登记表：超期按全局 stale_days 判。
+    const cadenceHost = (m, a) => m === 'ascend-metrics-load'
+      ? { ok: true, periods, field: { ok: true, coverage: { registered: 2, recent: 1, stale: 1, left: 0 }, weeks: [] } }
+      : ascHost(m, a)
+    const ctext = (await renderAsync(ascSrc, { sessionId: 'sess-1' }, cadenceHost)).text
+    expect('覆盖计数区分近期与超期（2 台报过 / 1 台近期上报 / 1 台超期）',
+      ctext.includes('2 台报过') && ctext.includes('1 台近期上报') && ctext.includes('1 台超期'))
+    expect('覆盖计数不出现部署 id 与负责人', !ctext.includes('dep-c7') && !ctext.includes('dep-c30'))
+
+    const fieldMissing = (m, a) => m === 'ascend-metrics-load'
+      ? { ok: true, periods, field: { ok: false, error: 'field.yaml 不可读: 缺文件' } }
+      : ascHost(m, a)
+    const fm = (await renderAsync(ascSrc, { sessionId: 'sess-1' }, fieldMissing)).text
+    expect('读不到 field.yaml：给缺件卡与重建命令',
+      fm.includes('现场读数的生成物') && fm.includes('scripts/build_field.py'))
+    expect('读不到 field.yaml：期次与累计读数不受影响',
+      fm.includes('ascend-sleuth 指标') && !fm.includes('期次不可读'))
+
+    const fieldUnparsed = (m, a) => m === 'ascend-metrics-load'
+      ? { ok: true, periods, field: { ok: true, deployments: [], weeks: [], integrity: 'unparsed' } }
+      : ascHost(m, a)
+    const fu = (await renderAsync(ascSrc, { sessionId: 'sess-1' }, fieldUnparsed)).text
+    expect('现场读数解析不出：说清"不是没有数据"并给 --check 命令',
+      fu.includes('一条都没读出来') && fu.includes('build_field.py --check'))
+  }
+
   // ================= 指标 tab · 闭环判决（2026-09 重做） =================
   // 这一节钉住的是"聚焦"这件事本身：判据读 gates.yaml（面板不重算）、
   // 分母为 0 的指标被标成不可解读（不是 0）、容量按**格子**比（不是加总到 namespace）、
@@ -1465,7 +1574,7 @@ print(json.dumps({
   expect('容量越界格数与判据一致（面板 ' + hot.length + ' == 独立计算 ' + expectSoft.length + '）', hot.length === expectSoft.length)
   expect('硬线那格被判成硬越界（按读入 token）', hot.every(c => (c.tok != null && c.tok >= hardVal) === !!c.hard), JSON.stringify(hot.slice(0, 2)))
   expect('评估线阈值来自 gates.yaml（' + softVal + ' tok）', softVal === 8000)
-  expect('容量台账逐格带读入 token', cells.every(c => typeof c.tok === 'number'))
+  expect('容量视图逐格带读入 token', cells.every(c => typeof c.tok === 'number'))
 
   // —— `--check` 的三态：0 判据全评过且无越界 / 1 有判据被违反 / 2 有判据未被评估 ——
   // 为什么必须测 2：修前 `--check` 只用"有没有 ✗"映射 0/1，于是**"体检器坏了"与"本期确实
@@ -1541,7 +1650,7 @@ print(json.dumps(n))
   expect('索引里列出的条目数可数（' + declared + '）', Number.isFinite(declared) && declared > 0)
   expect('磁盘 case 文件数可扫描（' + diskCount + '）', diskCount > 0)
 
-  // —— 渲染：判决条 / 不可解读 / 容量台账 ——
+  // —— 渲染：判决条 / 不可解读 / 容量视图 ——
   const healthCases = {
     total: declared, lowConfidence: 12, byCategory: { interrupt: 30, performance: 10, precision: 12 },
     declaredTotal: declared, diskTotal: diskCount,
@@ -1601,7 +1710,7 @@ print(json.dumps(n))
       vt.includes(h.namespace + ' · ' + h.category) && vt.includes(h.tok + ' tok'),
       (vt.match(/\d+ tok/g) || []).slice(0, 8).join(','))
   }
-  expect('容量台账标出「逐格」口径', vt.includes('逐格'))
+  expect('容量视图标出「逐格」口径', vt.includes('逐格'))
   // 不可解读：gates.yaml 的 readability 里判成不可解读的指标，行上必须带标记（不能安静显示成 0）
   const unreadMetrics = Object.keys(verdict.readability || {}).filter(k => verdict.readability[k] && verdict.readability[k].readable === false)
   if (unreadMetrics.length) {
@@ -2340,6 +2449,8 @@ _MS._run_no_pipe = no_fallback`)
           await ui.pump(6)
           ui.click('改状态'); await ui.pump(2)
           ui.clickExact('补记收尾方式'); await ui.pump(2)
+          // 「已定位」的收尾方式现在有根因明确与规避已验证两种，补记时要先选一种。
+          ui.setSelect('收尾方式', 'root_cause'); await ui.pump(2)
           const t1 = ui.text()
           expect('命令兜底：补记收尾方式给的是同一条写入口，payload 只带 kind、不带 to',
             /trace_transition\.py s-noend/.test(t1) && /--payload-base64=/.test(t1)
@@ -2354,7 +2465,31 @@ _MS._run_no_pipe = no_fallback`)
           try { decoded = JSON.parse(Buffer.from(tok, 'base64').toString('utf8')) } catch (e) { decoded = null }
           expect('命令兜底：命令里的 base64 解回的就是这份 payload（不是拼给人看的假 token）',
             !!decoded && decoded.kind === 'root_cause' && !decoded.to, tok.slice(0, 48))
-          // 点复制必须当场有反馈。渲染检查里没有可用剪贴板（document 桩没有 createElement），
+          // 「规避已验证」是结论成立、根因未定位的收尾档：必须写清规避措施与还缺的证据。
+        {
+          const st = byId['s-progress']
+          const ui = interactiveRender(ascSrc, { sessionId: 'sess-1' }, hostFor(st))
+          await ui.pump(6)
+          ui.click('改状态'); await ui.pump(2)
+          ui.clickExact('已定位'); await ui.pump(2)
+          ui.setSelect('收尾方式', 'workaround'); await ui.pump(2)
+          expect('状态编辑器：选「规避已验证」时出现收尾说明输入位', /收尾说明/.test(ui.text()), ui.text().slice(-300))
+          ui.clickExact('确认收尾'); await ui.pump(2)
+          expect('状态编辑器：选「规避已验证」不填说明时被拦下', /需要填「收尾说明」/.test(ui.text()), ui.text().slice(-300))
+          // 说明要真的进得了写入口：面板两条写路径（RPC payload 与复制命令）都不能丢 ending.note
+          ui.setSelect('收尾说明', '关闭 MTP 后 0/1024；根因未定位'); await ui.pump(2)
+          const cmd = ui.text()
+          const tok = (cmd.match(/--payload-base64=([A-Za-z0-9+/=]+)/) || [])[1] || ''
+          let decoded = null
+          try { decoded = JSON.parse(Buffer.from(tok, 'base64').toString('utf8')) } catch (e) { decoded = null }
+          expect('命令兜底：规避已验证的收尾说明进 payload（ending.note 不被丢）',
+            !!decoded && decoded.kind === 'workaround' && /关闭 MTP/.test(String(decoded.note || '')), tok.slice(0, 64))
+          // RPC 写路径在 host 侧，render check 渲染不到；用源码断言钉住字段清单，防它以后又被删掉
+          const hostSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-host.js'), 'utf8')
+          expect('面板 host 写入口透传 ending.note（否则规避已验证永远写不进去）',
+            /'ending\.note'/.test(hostSrc), 'panel-host.js 的 payload 字段清单里没有 ending.note')
+        }
+        // 点复制必须当场有反馈。渲染检查里没有可用剪贴板（document 桩没有 createElement），
           // 所以断言的是失败那一支：它同样要出现在按钮旁边，而不是几步之外的提示位。
           ui.clickExact('复制命令'); await ui.pump(3)
           expect('命令兜底：点复制就地给反馈（失败也写在按钮旁并带目录）',
@@ -2580,9 +2715,40 @@ _MS._run_no_pipe = no_fallback`)
       // 计数落点从案例字段搬到条目使用记录之后，这句话的动词从「回写」变成了「记结算」。
       expect('占位串分支不做现场结算，且明确不是终态',
         /不要求记 (feedback )?结算|不要求回写 confidence/.test(resumeMd) && /不是终态/.test(resumeMd))
-      const procMd = fs.readFileSync(path.join(repo, 'skills/diagnose/references/diagnosis-procedure.md'), 'utf8')
+      const deliverMd = fs.readFileSync(path.join(repo, 'skills/diagnose/references/steps/6-deliver.md'), 'utf8')
+      // 取值一并钉住：消费端认的是字面量 `pending-investigation`（_trace_state / verify_case_draft / 面板 host），
+      // 只匹配到「→ 占位串」时，换成别的串仍会假绿。
       expect('diagnose 写明未命中时的 case 填占位串（不是 case id）',
-        /未命中但给了建议 → 占位串/.test(procMd))
+        /未命中但给了建议 → 占位串 `pending-investigation`/.test(deliverMd))
+      // 加载链本身要有门：SKILL 与入口页指向的步骤文件必须存在。没有这条时，把 steps 文件改名后
+      // 四条自检仍全绿，而 agent 按指针会读到不存在的路径。
+      const skillMd = fs.readFileSync(path.join(repo, 'skills/diagnose/SKILL.md'), 'utf8')
+      const procMd = fs.readFileSync(path.join(repo, 'skills/diagnose/references/diagnosis-procedure.md'), 'utf8')
+      const loadRefs = []
+      for (const [text, base] of [[skillMd, path.join(repo, 'skills/diagnose')],
+                                  [procMd, path.join(repo, 'skills/diagnose/references')]]) {
+        for (const m of text.matchAll(/`((?:references\/)?steps\/[^`]+\.md)`/g)) loadRefs.push([m[1], base])
+      }
+      const missingLoadRefs = loadRefs.filter(([rel, base]) => !fs.existsSync(path.join(base, rel))).map(([rel]) => rel)
+      expect('diagnose 的 SKILL / 入口页引用的步骤文件都存在',
+        loadRefs.length >= 6 && missingLoadRefs.length === 0, missingLoadRefs.join(', '))
+      // 步骤文件内部的同级引用（`../diagnosis-trace.md` 这类）同样要有门：它们指向步骤文件之外的
+      // 支撑文件，改名时同样会让 agent 读到不存在的路径。
+      const stepDir = path.join(repo, 'skills/diagnose/references/steps')
+      const stepRefs = []
+      for (const f of fs.readdirSync(stepDir).filter(n => n.endsWith('.md'))) {
+        const text = fs.readFileSync(path.join(stepDir, f), 'utf8')
+        for (const m of text.matchAll(/`(\.\.\/[^`]+\.md)`/g)) stepRefs.push(m[1])
+      }
+      const missingStepRefs = stepRefs.filter(rel => !fs.existsSync(path.join(stepDir, rel)))
+      expect('diagnose 步骤文件引用的支撑文件都存在',
+        stepRefs.length >= 5 && missingStepRefs.length === 0, missingStepRefs.join(', '))
+      // 入口页的 Markdown 链接目标（steps/ 与 emergency.md / reference-gaps.md 两类）同样进门：
+      // 这是 agent 按入口页跳转的实际路径，改名后不该静默 404。
+      const routerLinks = [...procMd.matchAll(/\]\(([^)\s]+\.md)\)/g)].map(m => m[1])
+      const missingRouterLinks = routerLinks.filter(rel => !fs.existsSync(path.join(repo, 'skills/diagnose/references', rel)))
+      expect('diagnose 入口页的链接目标都存在',
+        routerLinks.length >= 8 && missingRouterLinks.length === 0, missingRouterLinks.join(', '))
     }
     // 沉淀候选**展开即列出明细**（只给一个数字读者无从判断"为啥是 3 条"），
     // 且 **case 与先验候选分家**（2026-09 重做，起因是实测误读）。
@@ -4444,8 +4610,8 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
         'ascend-metrics-load', 'ascend-read-report', 'ascend-kb-health', 'ascend-process-health', 'ascend-session-marks']
       const noFsRpcs = ['ascend-open-evidence', 'ascend-metrics-verdict', 'ascend-export-trace',
         'ascend-rebuild-local']
-      expect('ascend-panel：fs 缺失时仍注册全部 13 个 RPC（含状态转移与侧栏待回报标记）',
-        Object.keys(d.regs).length === 13, Object.keys(d.regs).join(','))
+      expect('ascend-panel：fs 缺失时仍注册全部 15 个 RPC（含状态转移与侧栏待回报标记）',
+        Object.keys(d.regs).length === 15, Object.keys(d.regs).join(','))
       expect('ascend-panel：返回可用的 disposer', typeof d.disposer === 'function')
       expect('ascend-panel：导出交接包的 RPC 已注册（fs 缺失不影响它）', !!d.regs['ascend-export-trace'])
       for (const rpc of needFsRpcs) {
@@ -4460,7 +4626,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
           !(r && r.ok === false && /需要 fs 服务/.test(r.error)), String(r && r.error).slice(0, 110))
       }
       const guarded = (ascHostSrc.match(/if \(!fs\) return needFs\(\)/g) || []).length
-      expect('ascend-panel：恰好 9 个 handler 带 fs 守卫（放错位置即被这条抓住）', guarded === 9, 'guarded=' + guarded)
+      expect('ascend-panel：恰好 11 个 handler 带 fs 守卫（放错位置即被这条抓住）', guarded === 11, 'guarded=' + guarded)
       // 状态写入口的两条硬要求：没有内容指纹就拒绝（否则 CAS 退化成按状态比较），
       // 写子进程必须显式 workspace-write + 主检出 root（否则沙箱把写拒成一句 EPERM）。
       expect('状态写入口：缺内容指纹时 host 直接拒绝', /缺内容指纹/.test(ascHostSrc) && /--expect-sha256/.test(ascHostSrc))
@@ -4780,6 +4946,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
       if (method === 'ev-health-load') return { ok: true, data: health }
       if (method === 'ascend-metrics-load') return { ok: true, periods: periods }
       if (method === 'ascend-traces-list') return { ok: true, sessions: [] }
+      if (method === 'ascend-autoclose-state') return { ok: true, merged: [], last: null, failures: 0, log: [] }
       if (method === 'ascend-kb-health') {
         return { ok: true, cases: { total: 1, lowConfidence: 0, byCategory: {}, byNamespace: {} }, references: { total: 0, draftCount: 0, staleCount: 0, byType: {} } }
       }
@@ -4792,7 +4959,8 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     await renderAsync(evSrc, { sessionId: 'sess-1' }, pageHost, { views, requireSlots: false })
     await renderAsync(ascSrc, { sessionId: 'sess-1' }, pageHost, { views, requireSlots: false })
     expect('两个面板都把视图登记进了整页',
-      typeof views.metrics === 'function' && typeof views.evolve === 'function')
+      typeof views.metrics === 'function' && typeof views.evolve === 'function'
+      && typeof views.autoclose === 'function')
 
     const page = await renderAsync(consoleSrc, { sessionId: 'sess-1' }, pageHost, { views })
     expect('注册整页与侧栏图标各一个',
@@ -4808,12 +4976,18 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     // «cls:…»，tab 按钮的下一行就是标签文字。
     const tabLabels = (page.text.match(/«cls:sleu-console-tab»\n([^\n]+)/g) || [])
       .map(s => s.split('\n')[1].trim())
-    expect('子页顺序 知识库 / 指标 / 自演进',
-      tabLabels.join(' / ') === '知识库 / 指标 / 自演进', tabLabels.join(' / ') || '没取到 tab')
+    expect('子页顺序 知识库 / 指标 / 自演进 / 自动收尾',
+      tabLabels.join(' / ') === '知识库 / 指标 / 自演进 / 自动收尾', tabLabels.join(' / ') || '没取到 tab')
     expect('默认落在第一个 tab「知识库」子页（渲染出知识库首屏）',
       page.text.includes('同步源'), page.text.slice(0, 160))
     const evo = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'evolve' }, pageHost, { views })
     expect('切到「自演进」子页渲染看板', evo.text.includes('自演进 · 体检'), evo.text.slice(0, 160))
+    const ac = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'autoclose' }, pageHost, { views })
+    expect('切到「自动收尾」子页', ac.text.includes('自动收尾'), ac.text.slice(0, 160))
+    expect('自动收尾失败项有状态文案', /FAILURE_LABELS/.test(ascSrc) && /statusText\(item\)/.test(ascSrc))
+    expect('自动收尾有首跑确认/立即运行/删除清单/数据来源',
+      /confirmFirstRun/.test(ascSrc) && /runNowPlugin/.test(ascSrc)
+      && /lastCleanup/.test(ascSrc) && /数据来源/.test(ascSrc))
 
     // 缺视图的那一页要显式点名：默认子页由整页自己登记，拿它验不出「没接上」。
     const empty = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'metrics' }, pageHost, { views: {} })
@@ -4832,6 +5006,11 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     const paths = [...svg.matchAll(/d="([^"]+)"/g)].map(m => m[1])
     expect('图标 path 数据与 icon.svg 一致（' + paths.length + ' 条）',
       paths.length > 0 && paths.every(d => consoleSrc.includes(d)), paths.join(' | '))
+
+    // 整页的占位条沿用诊断面板样式表里的 .sleu-skel（微光只定义这一处）：两处各改一半会变成
+    // 两套微光，整页悄悄失去占位条时也没有别的门会红。
+    expect('整页占位条沿用的 .sleu-skel 定义在诊断面板样式表里，整页只引用、不自己再定义一份',
+      /\.sleu-skel\{/.test(ascSrc) && /sleu-kb-bar sleu-skel/.test(consoleSrc) && !/\.sleu-skel\{/.test(consoleSrc))
   }
 
   // ================= 本脚本自己起 Python 的编码（Windows 中文区域的复发点）=================

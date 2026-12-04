@@ -30,6 +30,7 @@ from pathlib import Path
 import yaml
 
 from _stdio import write_text_lf
+from _cli import main_entry
 
 IDEAS_DIR = "proposals/ideas"
 TEMPLATE = "examples/sample-idea.yaml"
@@ -80,7 +81,7 @@ def make_new(root: Path, force: bool = False) -> Path:
         if role != "maintainer":
             raise DeploymentGate(
                 f"本部署 role={source}：不在收尾自动产卡。"
-                f"记录观察请用 python3 scripts/evolve_intake.py record（信号台账）；"
+                f"记录观察请用 python3 scripts/evolve_intake.py record（信号记录）；"
                 f"演练或确需本地建档再加 --force。")
     cid = next_id(root)
     tpl = root / TEMPLATE
@@ -141,28 +142,7 @@ def _has_ref(text: str, pr):
     return bool(re.search(r"(?:PR|#)\s?#?" + re.escape(str(pr)) + r"\b", text))
 
 
-_MERGE_POINTER_RE = re.compile(r"(?:PR|#)\s?#?\d{2,6}")
-
-
-def has_merge_pointer(text: str) -> bool:
-    """卡文本里有没有任何 PR/issue 号——判据「待合入积压」分子的**唯一实现**。
-
-    为什么口径定义在这里，而不是各读侧各写一份：它原先有两份——`ev_proposal --waterline` 扫全卡
-    文本，`ev_board_data.collect_stats` 只扫决策链结论。于是同一时刻两个读数不等（实测 0 张 vs
-    8 张），而技能让 agent 读前一个、面板与体检显示后一个：同一件事两个数，且都自称是判据
-    `backlog_over` 的分子。口径只在这里定义一次，两边 import 它。
-
-    为什么松匹配（任意 PR/issue 号即算有指针）：指针的历史写法不止一种——正式的一条
-    （`合入指针回写：本卡随 PR #278 进入 main`）、结论里的散文（`改动随 PR #97 供人审`）、
-    以及正文提到的 issue 号。收紧到"只认正式形态"会把 32 张早已合入的老卡重新计进积压
-    （实测），把闸门引向"停产新候选"这个错动作；松匹配的代价是"提过 issue 号的卡被当成
-    已回写"，那个方向只让读数偏乐观，不触发错误动作。
-    """
-    return bool(_MERGE_POINTER_RE.search(str(text or "")))
-
-
-# 旧名保留：面板与既有脚本沿用它，行为与 has_merge_pointer 完全一致。
-_has_any_ref = has_merge_pointer
+from _ev_cards import _has_any_ref, has_merge_pointer  # noqa: E402,F401
 
 
 def mark_merged(root: Path, pr, card_ids, all_pending: bool, dry_run: bool):
@@ -252,7 +232,7 @@ def mark_merged(root: Path, pr, card_ids, all_pending: bool, dry_run: bool):
 # 设计处（orchestration §2.4）把「候选水位上限」标为蓝图态，启用条件是"候选积压真实发生
 # （>20 在池）"。实测该条件早已满足（积压单调上升到数十张、日均产卡近十张），而 skill 正文
 # 那句"水位超限时只记信号不产卡"没有数值也没有读数——规则只在 prose 里，等于没有。
-# 本命令把它变成一条可机械读取的读数 + 退出码：≥上限退 1（下游按"只记信号不产卡"处理）。
+# 本命令把它变成一条可机械读取的读数 + 退出码：>上限退 1（下游按"只记信号不产卡"处理）。
 WATERLINE_DEFAULT = 20
 
 # --from-prs 的 PR 列表深度：批量回写要够回溯到旧批。与水位上限（候选张数上限）不是一回事，
@@ -274,7 +254,8 @@ def waterline(root: Path, limit: int, as_json: bool = False):
             in_pool.append(cid)
         elif status == "validated" and not _has_any_ref(f.read_text(encoding="utf-8")):
             pending.append(cid)
-    over = len(pending) >= limit
+    # 与 proposals/gates.yaml 的 backlog_over（op: ">"）同一口径：恰好等于上限不算超。
+    over = len(pending) > limit
     if as_json:
         print(json.dumps({"limit": limit, "pending_review": len(pending), "in_pool": len(in_pool),
                           "over": over, "pending_ids": pending, "in_pool_ids": in_pool},
@@ -479,6 +460,4 @@ def main():
 
 
 if __name__ == "__main__":
-    from _stdio import pin_utf8_stdio
-    pin_utf8_stdio()
-    main()
+    raise SystemExit(main_entry(main))

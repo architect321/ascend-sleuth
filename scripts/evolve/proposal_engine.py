@@ -7,8 +7,6 @@
 
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -17,14 +15,7 @@ from .contracts import now_iso
 from .records import JsonlStore
 from .proposals import ProposalError, validate_draft
 from .selectors import BestSelector, ParetoSelector
-
-
-ARTIFACT_KIND = {
-    "skill": "text",
-    "knowledge": "yaml",
-    "tooling": "code",
-    "harness": "config",
-}
+from .targets.registry import TARGETS, artifact_kind
 
 
 @dataclass
@@ -98,14 +89,14 @@ def codec_errors(proposal: Proposal) -> List[str]:
 def proposal_from_draft(proposal_id: str, draft: Dict[str, Any],
                         parent: Optional[str] = None) -> Proposal:
     target = str(draft.get("target_kind") or "")
-    if target not in ARTIFACT_KIND:
+    if target not in TARGETS:
         raise ProposalError(f"unknown target_kind {target!r}")
     patch = validate_draft(draft)
     payload = patch.payload
     change = payload.get("change") or {}
     proposal = Proposal(
         id=proposal_id, target=target, component=patch.target_component,
-        summary=patch.summary, artifact_kind=ARTIFACT_KIND[target],
+        summary=patch.summary, artifact_kind=artifact_kind(target),
         artifact={"files": list(change.get("files") or []),
                   "diff": change.get("diff") or ""},
         draft=draft, parent=parent, expected=payload.get("expected") or "",
@@ -188,7 +179,7 @@ class ProposalEngine:
                 id=proposal_id, target=target,
                 component=str(draft.get("target_component") or ""),
                 summary=str(draft.get("summary") or ""),
-                artifact_kind=ARTIFACT_KIND.get(target, "unknown"),
+                artifact_kind=artifact_kind(target),
                 artifact=draft.get("change") if isinstance(draft.get("change"), dict) else {},
                 draft=draft, parent=parent, errors=[str(exc)],
             )
@@ -222,71 +213,34 @@ class ProposalEngine:
             max_evaluations: Optional[int] = None,
             max_tokens: Optional[int] = None,
             policy: Optional[Any] = None) -> Dict[str, Any]:
-        """闭环：proposer -> validate -> evaluate -> select -> reflect -> proposer。"""
-        if not samples or len(set(samples)) != len(samples):
-            raise ProposalError("samples must be unique and non-empty")
-        if max_rounds < 1 or population < 1:
-            raise ProposalError("max_rounds and population must be positive")
-        if max_evaluations is not None and max_evaluations < 1:
-            raise ProposalError("max_evaluations must be positive")
-        if max_tokens is not None and max_tokens < 1:
-            raise ProposalError("max_tokens must be positive")
-        policy = policy or ParetoPolicy()
-        rounds = 0
-        stop_reason = "rounds"
-        while rounds < max_rounds and len(self.proposals) < population:
-            if max_evaluations is not None and self.evaluations >= max_evaluations:
-                stop_reason = "evaluation_budget"
+        """闭环：proposer -> validate -> evaluate -> select -> reflect -> proposer。
+
+        同步兼容入口；真正的状态机在 ``loops.proposal.ProposalLoop``。保留这个
+        方法是为了旧调用方与测试不改，新代码应走动作协议。
+        """
+        from .loops.proposal import ProposalLoop
+
+        loop = ProposalLoop(
+            self, samples, max_rounds=max_rounds, population=population,
+            max_evaluations=max_evaluations, max_tokens=max_tokens,
+            policy=policy or ParetoPolicy(),
+        )
+        while True:
+            action = loop.next_action()
+            if action.get("kind") == "stop":
                 break
-            if max_tokens is not None and self.tokens >= max_tokens:
-                stop_reason = "token_budget"
-                break
-            parent = policy.choose(self.proposals, samples, self.reflected)
-            if parent is None:
-                # 首次：用 seed（无父）生成；之后没有可反思候选就停。
-                if self.proposals:
-                    stop_reason = "no_parent"
-                    break
-                drafts = proposer(None, [], 0)
+            if action.get("kind") == "reflect":
+                parent = loop.parent_proposal()
+                drafts = proposer(parent, action["failures"], action["round"])
+                loop.apply(action, {"drafts": drafts})
+                continue
+            proposal = loop.proposal(str(action["proposal_id"]))
+            result = evaluator(proposal, samples)
+            if len(result) == 3:
+                scores, feedback, tokens = result
             else:
-                self.reflected.append(parent.id)
-                drafts = proposer(parent, self.failures(parent, samples), rounds + 1)
-            added = 0
-            for draft in drafts:
-                proposal = self.add(draft, parent=parent.id if parent else None)
-                if proposal.status == "evaluated":
-                    continue
-                if proposal.status == "invalid":
-                    continue
-                result = evaluator(proposal, samples)
-                if len(result) == 3:
-                    scores, feedback, tokens = result
-                else:
-                    scores, feedback = result
-                    tokens = None
-                self.evaluate(proposal, scores, feedback, tokens=tokens)
-                added += 1
-                if max_evaluations is not None and self.evaluations >= max_evaluations:
-                    stop_reason = "evaluation_budget"
-                    break
-                if max_tokens is not None and self.tokens >= max_tokens:
-                    stop_reason = "token_budget"
-                    break
-            rounds += 1
-            if stop_reason in ("evaluation_budget", "token_budget"):
-                break
-            if added == 0:
-                stop_reason = "no_valid"
-                break
-        if stop_reason not in ("evaluation_budget", "token_budget") and len(self.proposals) >= population:
-            stop_reason = "population"
-        selected = policy.choose(self.proposals, samples, [])
-        return {
-            "rounds": rounds,
-            "proposals": len(self.proposals),
-            "selected": selected.to_dict() if selected else None,
-            "stop_reason": stop_reason,
-            "evaluations": self.evaluations,
-            "tokens": self.tokens,
-            "archive": str(self.archive.path),
-        }
+                scores, feedback = result
+                tokens = None
+            loop.apply(action, {"scores": scores, "feedback": feedback,
+                                "tokens": tokens})
+        return loop.result()
