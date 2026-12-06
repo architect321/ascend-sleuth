@@ -79,6 +79,8 @@ python -c "import anydoc,sys; print(anydoc.to_markdown(sys.argv[1]))" <file>
 
 ## 流程
 
+> **纯硬件问题不按本节的 case 流程**：证据是 `npu-smi`、BMC/OS/device 日志、错误码时走「硬件域：产条目草案」——产出是签名条目，不是叙述式 case。判域看来源 trace 的 `domain`，没有就问一句。
+
 1. **提取**：从输入中抽出——
    - 症状、执行的命令和输出、排除的假设、root cause、fix
    - **级联噪声**：文档中标注了“次级现象”“不需要单独分析”“误导”的症状——提取为 case 的忽略项（diagnosis 里加一条“忽略 X 级联报错，都是根因后的 noise”）。昇腾调试里极常见——一个根因级联出几十条 secondary error
@@ -93,7 +95,7 @@ python -c "import anydoc,sys; print(anydoc.to_markdown(sys.argv[1]))" <file>
    - 框架名与库内目录名不一致时，先看是不是某个目录的上游框架或下游变体（如 `vllm`、`vllm-omni` 都归 `vllm-ascend`）→ 用那个目录，不按字面判成库外框架
    - 对不上任何目录（库外框架）→ 选 `common/`
    - 草稿头记 `# 建议命名空间：<负载类型>/<框架>/<性质>/`；库外框架记它该去的路径，查索引仍用 `common/`
-   - 纯硬件 / CANN / 驱动这类没有框架的 case 记 `common/<性质>/`（两段，不带负载类型）
+   - 主证据在设备面（`npu-smi` 健康/ECC/板卡、BMC/OS 设备日志、链路计数器）的问题走条目草案；框架栈里报设备错误码的仍落软件 case，用 `related_entries` 链接条目
    - 这里**不建目录**。开不开新目录由 groom 升格时判断，判据见 `/skill:knowledge-groom`
    - 命名空间第二段只放框架名。平台差异写 case 的 `platforms` 字段，不按平台、芯片型号或驱动版本开目录
    - 完全没涉及框架（纯硬件/CANN/驱动报错）→ 选项变为 `[1] common/`，人按回车
@@ -128,6 +130,10 @@ python -c "import anydoc,sys; print(anydoc.to_markdown(sys.argv[1]))" <file>
    - 校验失败 → 标 `needs-structurer-review`（与 `needs-human-review` 区分：前者是格式/语义可疑，后者是语义不明）
 5. **脱敏**：扫描 `Bearer ...`、`sk-...`、`password=`、内网 IP 段 → 替换 `[REDACTED]`。在人确认前，不是事后补救。这是 KB 进私有的第二道防线，第一道是 repo 可见性（见 README）
 6. 人扫一眼确认 root cause 和 fix → done（30 秒内）
+
+## 非默认域：按域包沉淀
+
+默认域（`domains.yaml` 里 `default: true`）按上面的 case 流程。命中非默认域时，按该域在 `domains.yaml` 声明的 `pack` 读 `sedimentation.md`，按里面的契约、准入与产出格式产草案；规则不在本文件复述。起草前仍先分清观测面与根因面；case 与条目同一次沉淀产出时放同一个 PR。
 
 ## 产出位置
 

@@ -367,6 +367,10 @@ python3 scripts/groom_close_after_merge.py --pr-body-file <pr-body.md> --merge "
 
 8.6. **收信号（提交前）**：跑 `python3 scripts/evolve_signals.py sweep --into .`，把主检出里还没进 git 的信号复制进本轮检出（原件移进 `.swept/`，避免合入时撞未跟踪文件）；变更摘要写「本轮带上 N 条信号」。信号落主检出是因为它不随修复 PR 入库（见 `proposals/signals/README.md`）；`pending` 子命令列未入库清单。
 
+## 非默认域条目（按域包）
+
+非默认域的条目草案升格与健康检查按 `domains.yaml` 的 `pack` 读域规则：升格走 `promote_entry_draft.py`（校验域 schema、样本回放与同签名冲突），健康检查与处置见域包里的 `health.md`。具体判据不在 groom 正文复述。
+
 ## 先验知识层（`references/`——与 case 流程并行）
 
 先验知识层是独立资产，维护动作与 case 平行。哪些条目每轮跑、哪些在本轮有变更时跑，见「groom 成本预算与脚本先行」第 2 条；本节写各条的动作细则。
