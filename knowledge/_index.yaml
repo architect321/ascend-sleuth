@@ -13,6 +13,200 @@
 # 分数的来源（score_entries.py：记录计数 + 冷启动先验 + 可选 score_override）：部分条目有记录、部分退回冷启动先验（体检器会报出这一项）
 namespaces:
   common:
+    interrupt:
+    - id: COMMON-DRIVER-CONTAINER-NS-LIMIT
+      title: 单机非特权容器超过 128 个：设备枚举失败，框架静默回退 CPU
+      category: interrupt
+      tags:
+      - driver
+      - container
+      - namespace
+      - 128
+      - a2
+      - device-enumeration
+      compat: '? *'
+      confidence:
+        score: 0.6
+      symptoms:
+      - 同时使用 NPU 的非特权容器超过 128 个后，第 129 个及以后无法枚举设备
+      sig:
+      - Alloc ns id fail
+      tok:
+      - '500000'
+      file: knowledge/common/interrupt/COMMON-DRIVER-CONTAINER-NS-LIMIT.yaml
+      hash: d29e87d2f904
+    - id: COMMON-HCCL-ACLGRAPH-OVERLAP
+      title: A5 950DT ACLGraph 两次 AllGather 缓冲区重叠：UB CQE 错误 + ALLGATHER dispatch timeout
+      category: interrupt
+      tags:
+      - hccl
+      - allgather
+      - aclgraph
+      - ub
+      - cqe
+      - a5
+      compat: '? (cann:>=9.3.0)'
+      confidence:
+        score: 0.6
+      symptoms:
+      - vLLM-Ascend Decode 全图执行卡住，随后报 ALLGATHER dispatch timeout
+      sig:
+      - ALLGATHER dispatch timeout
+      tok:
+      - AICPU
+      - ALLGATHER
+      - HCOMM_AICPU_TASK_CACHE_ENABLE
+      file: knowledge/common/interrupt/COMMON-HCCL-ACLGRAPH-OVERLAP.yaml
+      hash: c0ca7778a5df
+    - id: COMMON-HCCL-AIV-ALLTOALLV
+      title: A3 单机 16 卡 AIV 模式 AllToAllV 卡死：14/16 rank kernel 不退出
+      category: interrupt
+      tags:
+      - hccl
+      - aiv
+      - alltoallv
+      - hang
+      - a3
+      - kernel-hang
+      compat: '? (cann:>=9.2.1)'
+      confidence:
+        score: 0.6
+      symptoms:
+      - 16 rank 均进入 AllToAllV 且 API 返回，但只有 2 个 rank 完成
+      sig:
+      - AivAllToAllVSoleMesh
+      tok:
+      - AICPU
+      - EI0006
+      - ERR00100
+      file: knowledge/common/interrupt/COMMON-HCCL-AIV-ALLTOALLV.yaml
+      hash: 365c9fa082ed
+    - id: COMMON-HCCL-RS-8MIB
+      title: A5 950DT 两卡 ReduceScatter 8MiB 失败：SoleMeshConcur 资源不匹配
+      category: interrupt
+      tags:
+      - hccl
+      - reducescatter
+      - solemesh
+      - a5
+      - 950dt
+      - algorithm
+      compat: '? (cann:9.2.0)'
+      confidence:
+        score: 0.6
+      symptoms:
+      - 两卡 ReduceScatter 1/2/4MiB 通过，8MiB 失败
+      sig:
+      - AicpuReduceScatterSoleMeshConcur
+      tok:
+      - '507018'
+      file: knowledge/common/interrupt/COMMON-HCCL-RS-8MIB.yaml
+      hash: d197ed44c7cd
+    - id: COMMON-HCCL-SHMEM-RDMA-CONNECT
+      title: A2 SHMEM RDMA fixed-rank 建链等待无超时：程序无响应、不退出
+      category: interrupt
+      tags:
+      - hccl
+      - shmem
+      - rdma
+      - hang
+      - a2
+      - socket
+      compat: '? *'
+      confidence:
+        score: 0.6
+      symptoms:
+      - 设备初始化、内存注册、Barrier 均成功
+      sig:
+      - fixed_ranks_qp_manager
+      tok:
+      - SHMEM
+      file: knowledge/common/interrupt/COMMON-HCCL-SHMEM-RDMA-CONNECT.yaml
+      hash: 7182043e58fa
+    - id: COMMON-HCCL-SOLEMESH-950
+      title: A5 950DT 两卡 AllGather 默认 SoleMeshConcur 建链超时（EI0006）
+      category: interrupt
+      tags:
+      - hccl
+      - allgather
+      - ei0006
+      - a5
+      - 950dt
+      - solemesh
+      compat: '? (cann:>=9.2.0)'
+      confidence:
+        score: 0.6
+      symptoms:
+      - vLLM TP=2 在视觉编码器 profiling 的 HcclAllGather 阶段失败
+      sig:
+      - SoleMeshConcur
+      tok:
+      - EI0006
+      - HCCL_ALGO
+      file: knowledge/common/interrupt/COMMON-HCCL-SOLEMESH-950.yaml
+      hash: 1346e330cdd5
+    - id: COMMON-HIXL-UB-MEM-REGISTER
+      title: A5 UB 传输报 103900：本端内存未在连接前注册
+      category: interrupt
+      tags:
+      - hixl
+      - ub
+      - 103900
+      - memory-registration
+      - a5
+      - transfer
+      compat: hixl *
+      confidence:
+        score: 0.6
+      symptoms:
+      - ClassifyTransfers 报 ErrorNo 103900，ErrorStr 指向本端内存范围未注册
+      sig: []
+      tok:
+      - '103900'
+      - E19999
+      file: knowledge/common/interrupt/COMMON-HIXL-UB-MEM-REGISTER.yaml
+      hash: 2696d74d75b1
+    - id: COMMON-MOONCAKE-NDR-ALIGN
+      title: A5 950DT NDR 注册显存失败：Invalid argument [22]，按 4KB 对齐排查
+      category: interrupt
+      tags:
+      - mooncake
+      - nixl
+      - ndr
+      - rdma
+      - a5
+      - 950dt
+      compat: '? (hdk:25.5.T6)'
+      confidence:
+        score: 0.6
+      symptoms:
+      - nixl register_memory 抛 NIXL_ERR_BACKEND
+      sig: []
+      tok:
+      - NIXL_ERR_BACKEND
+      file: knowledge/common/interrupt/COMMON-MOONCAKE-NDR-ALIGN.yaml
+      hash: 3dd0d85ee2db
+    - id: COMMON-MOONCAKE-TRANSFER
+      title: 'A3 两机 P/D 分离：Mooncake 传输失败（ret: -1），设 HCCL_INTRA_ROCE_ENABLE=1 恢复'
+      category: interrupt
+      tags:
+      - hccl
+      - mooncake
+      - roce
+      - pd
+      - a3
+      - kv-transfer
+      compat: '? (cann:>=9.2.0)'
+      confidence:
+        score: 0.6
+      symptoms:
+      - 'vLLM 发送请求时报 Mooncake transfer failed, ret: -1'
+      sig:
+      - Mooncake transfer failed
+      tok:
+      - HCCL_INTRA_ROCE_ENABLE
+      file: knowledge/common/interrupt/COMMON-MOONCAKE-TRANSFER.yaml
+      hash: 911e63b665d6
     performance:
     - id: COMMON-CPU-CACHE-MISS
       title: Ascend+Kunpeng 平台核心性能指标全面落后于 Ascend+X86（TPOT/TTFT 劣化、吞吐偏低、延迟抖动），但无算子报错、无 NPU 计算异常、无通信报错：未做
@@ -434,6 +628,1664 @@ namespaces:
       tok: []
       file: knowledge/common/precision/COMMON-TP-SEED-UNSYNCED.yaml
       hash: 2adab28a8711
+  hardware:
+    board:
+    - id: hw-board-bmc-heartbeat
+      title: 主从 iBMC 心跳异常（ALM-0x1A000019）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A000019
+      sig:
+      - (?i)ALM-0x1A000019
+      - (?i)Abnormal heartbeat signal between the active and standby iBMCs
+      tok:
+      - '0x1A000019'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-bmc-heartbeat.yaml
+      hash: dc52235b4ebc
+    - id: hw-board-cpu-mcu
+      title: CPU 板 MCU 自检异常（ALM-0x24000029）
+      category: board
+      tags:
+      - 单板-CPU板
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x24000029
+      sig:
+      - (?i)ALM-0x24000029
+      - (?i)MCU.*self-test is abnormal
+      tok:
+      - '0x24000029'
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/board/hw-board-cpu-mcu.yaml
+      hash: 44f8bb0cbd1e
+    - id: hw-board-hiam-cpld
+      title: HiAM 模组 CPLD 自检异常（ALM-0x5E000003）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5E000003
+      sig:
+      - (?i)ALM-0x5E000003
+      - (?i)CPLD self-check fails
+      tok:
+      - '0x5E000003'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-hiam-cpld.yaml
+      hash: fe8bd9228dff
+    - id: hw-board-i2c-access
+      title: I2C 器件访问失败（ALM-0x100000C9）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100000C9
+      sig:
+      - (?i)ALM-0x100000C9
+      - (?i)Failed to Access the I2C Device
+      tok:
+      - '0x100000C9'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-i2c-access.yaml
+      hash: 74ab37c56edd
+    - id: hw-board-l1-linkdown
+      title: L1 子板故障：HCCS link_down fatal RAS 触发 Device OS panic
+      category: board
+      tags:
+      - 单板-L1链路
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 作业拉起报 E3005，HCCL 初始化 error code 4
+      sig:
+      - '(?i)INT_SRC: Bit\(13\)link_down'
+      - (?i)HDLC3.*Fatal Error
+      tok:
+      - E3005
+      - error code 4
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/board/hw-board-l1-linkdown.yaml
+      hash: 6d6ab0d76a1c
+    - id: hw-board-mainboard-fault
+      title: 主板故障（ALM-0x100000AD）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100000AD
+      sig:
+      - (?i)ALM-0x100000AD
+      - (?i)Mainboard Fault
+      tok:
+      - '0x100000AD'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-mainboard-fault.yaml
+      hash: 817b515a016c
+    - id: hw-board-memory-board-smi2
+      title: 内存板 SMI2 链路初始化错误（ALM-0x0E000005）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0E000005
+      sig:
+      - (?i)ALM-0x0E000005
+      - (?i)SMI2 training error
+      tok:
+      - '0x0E000005'
+      - VMSECH
+      platforms: []
+      file: knowledge/hardware/board/hw-board-memory-board-smi2.yaml
+      hash: 8aee35e45121
+    - id: hw-board-mezzanine-fault
+      title: Mezzanine 卡故障（ALM-0x1F000005）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1F000005
+      sig:
+      - (?i)ALM-0x1F000005
+      - (?i)Mezzanine Card Fault
+      tok:
+      - '0x1F000005'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-mezzanine-fault.yaml
+      hash: c596ed92b31c
+    - id: hw-board-nand-endurance
+      title: NAND Flash 寿命低于阈值（ALM-0x1A00002F）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A00002F
+      sig:
+      - (?i)ALM-0x1A00002F
+      - (?i)NAND Flash endurance lower than threshold
+      tok:
+      - '0x1A00002F'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-nand-endurance.yaml
+      hash: b4f5ecf7b903
+    - id: hw-board-nand-failure
+      title: NandFlash 故障（ALM-0x1A00005B）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A00005B
+      sig:
+      - (?i)ALM-0x1A00005B
+      - (?i)NandFlash failure
+      tok:
+      - '0x1A00005B'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-nand-failure.yaml
+      hash: 55f733c9ea74
+    - id: hw-board-nand-predictive
+      title: NandFlash 预测性故障（ALM-0x1A000059）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A000059
+      sig:
+      - (?i)ALM-0x1A000059
+      - (?i)NandFlash Predictive failure
+      tok:
+      - '0x1A000059'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-nand-predictive.yaml
+      hash: 3a44ac46e618
+    - id: hw-board-nand-reserved-blocks
+      title: Nand Flash 预留块低于阈值（ALM-0x1A000031）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A000031
+      sig:
+      - (?i)ALM-0x1A000031
+      - (?i)Nand Flash预留块低于阈值
+      tok:
+      - '0x1A000031'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-nand-reserved-blocks.yaml
+      hash: aed52aac8e38
+    - id: hw-board-nand-write-threshold
+      title: NAND Flash 写入量超阈值（ALM-0x1A000043）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A000043
+      sig:
+      - (?i)ALM-0x1A000043
+      - (?i)Data Written into NAND Flash Exceeds Threshold
+      tok:
+      - '0x1A000043'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-nand-write-threshold.yaml
+      hash: 1c30e73b9766
+    - id: hw-board-not-seated
+      title: 单板未插紧（ALM-0x1000001B）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1000001B
+      sig:
+      - (?i)ALM-0x1000001B
+      - (?i)Board Not Firmly Seated
+      tok:
+      - '0x1000001B'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-not-seated.yaml
+      hash: 581cf64a7ea8
+    - id: hw-board-raid-comm-lost
+      title: RAID 扣卡控制器通信丢失（ALM-0x06000025）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x06000025
+      sig:
+      - (?i)ALM-0x06000025
+      - (?i)Communication with the RAID Controller Card Lost
+      tok:
+      - '0x06000025'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-raid-comm-lost.yaml
+      hash: 1b1d0d2e2e49
+    - id: hw-board-raid-fault
+      title: RAID 控制器卡故障（ALM-0x06000005）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x06000005
+      sig:
+      - (?i)ALM-0x06000005
+      - (?i)RAID controller card .* failure
+      tok:
+      - '0x06000005'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-raid-fault.yaml
+      hash: 334e8efbd8f0
+    - id: hw-board-raid-init-abnormal
+      title: RAID 控制器卡初始化异常（ALM-0x06000027）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x06000027
+      sig:
+      - (?i)ALM-0x06000027
+      - (?i)Initialization of the RAID Controller Card Abnormal
+      tok:
+      - '0x06000027'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-raid-init-abnormal.yaml
+      hash: 1f24294698d7
+    - id: hw-board-slot-number
+      title: 单板槽位号错误（ALM-0x10000019）
+      category: board
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x10000019
+      sig:
+      - (?i)ALM-0x10000019
+      - (?i)Incorrect Slot Number
+      tok:
+      - '0x10000019'
+      platforms: []
+      file: knowledge/hardware/board/hw-board-slot-number.yaml
+      hash: c89dd2cb6cbc
+    - id: hw-ipmi-si-fail
+      title: ipmi_si 驱动失败：device id demangle failed，ipmitool 不可用
+      category: board
+      tags:
+      - 单板-BMC与IPMI
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 'dmesg 出现 IPMI message handler: device id demangle failed: -22'
+      sig:
+      - '(?i)IPMI message handler: device id demangle failed'
+      tok: []
+      platforms: []
+      file: knowledge/hardware/board/hw-ipmi-si-fail.yaml
+      hash: cd24119583ed
+    - id: hw-pcie-aer-drop
+      title: PCIe AER 报错后 NPU 掉卡：先分版本回归与链路故障
+      category: board
+      tags:
+      - 单板-PCIe链路
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - dmesg 出现 [Hardware Error] APEI Generic Hardware Error Source
+      sig:
+      - (?i)Hardware error from APEI
+      - (?i)\[14\]\s*CmpltTO
+      tok: []
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/board/hw-pcie-aer-drop.yaml
+      hash: 9f81194e8203
+    chip:
+    - id: hw-chip-alm-critical
+      title: iBMC 报 NPU 芯片 Critical（ALM-0x56000003）
+      category: chip
+      tags:
+      - 芯片-Critical
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x56000003
+      sig:
+      - (?i)ALM-0x56000003
+      - (?i)has critical alarm
+      tok:
+      - '0x56000003'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/chip/hw-chip-alm-critical.yaml
+      hash: aea3bc9c003e
+    - id: hw-chip-alm-major
+      title: NPU 芯片 Major 告警（ALM-0x56000005）
+      category: chip
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC/事件上报 ALM-0x56000005
+      sig:
+      - (?i)ALM-0x56000005
+      - (?i)has major alarm
+      tok:
+      - '0x56000005'
+      platforms: []
+      file: knowledge/hardware/chip/hw-chip-alm-major.yaml
+      hash: 390fc21b62b3
+    - id: hw-chip-critical-80f38003
+      title: 芯片持续 Critical（80F38003、8F19800C）：HBM ECC 计数为 0
+      category: chip
+      tags:
+      - 芯片底层故障
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - npu-smi 显示 Health 为 Critical
+      sig:
+      - (?i)80F38003
+      - (?i)TaiShan Core Hang Critical Alarm
+      tok: []
+      platforms:
+      - A5-950
+      file: knowledge/hardware/chip/hw-chip-critical-80f38003.yaml
+      hash: ac50f66beee4
+    - id: hw-chip-disp-ras-81338002
+      title: A3 SuperPod DISP 模块 RAS 不可纠正错误（81338002）
+      category: chip
+      tags:
+      - 芯片-RAS不可纠正
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - npu-smi -t health 显示 Alarm，Error Code 81338002
+      sig:
+      - (?i)81338002
+      - (?i)TS subsys disp
+      tok: []
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/chip/hw-chip-disp-ras-81338002.yaml
+      hash: 8d5f6ed19772
+    - id: hw-chip-ecc-threshold
+      title: NPU ECC 历史计数超门限（ALM-0x5600001B）
+      category: chip
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5600001B（严重）
+      sig:
+      - (?i)ALM-0x5600001B
+      - (?i)historical ECC count .* reaches the threshold
+      tok:
+      - '0x5600001B'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/chip/hw-chip-ecc-threshold.yaml
+      hash: c545efd294e0
+    - id: hw-chip-health-degraded
+      title: NPU 芯片健康状态降级（ALM-0x56000007）
+      category: chip
+      tags:
+      - 芯片-健康降级
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x56000007
+      sig:
+      - (?i)ALM-0x56000007
+      - (?i)health state is degraded
+      tok:
+      - '0x56000007'
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/chip/hw-chip-health-degraded.yaml
+      hash: baedd0353b5b
+    - id: hw-chip-npu-mce-aer
+      title: NPU MCE/AER 不可纠正错误（ALM-0x5600001F）
+      category: chip
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5600001F
+      sig:
+      - (?i)ALM-0x5600001F
+      - (?i)has triggered an uncorrectable error
+      tok:
+      - '0x5600001F'
+      platforms: []
+      file: knowledge/hardware/chip/hw-chip-npu-mce-aer.yaml
+      hash: 14a5ac6e3042
+    - id: hw-chip-pfae-degraded
+      title: PFAE 检测到 NPU 健康降级（0x5600001D）
+      category: chip
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC/事件上报 0x5600001D
+      sig:
+      - (?i)0x5600001D
+      - (?i)PFAE
+      tok:
+      - '0x5600001D'
+      platforms: []
+      file: knowledge/hardware/chip/hw-chip-pfae-degraded.yaml
+      hash: 91a8658d60fb
+    - id: hw-chip-ub-ecc-vec
+      title: UB 读 ECC 校验失败：VEC instruction error，device 硬件故障
+      category: chip
+      tags:
+      - 芯片-UB读ECC
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - '{''算子执行报 VEC instruction error'': ''ECC verification failed when the UB is read''}'
+      sig:
+      - '(?i)VEC instruction error: ECC verification failed when the UB is read'
+      - (?i)0xe36300
+      tok:
+      - '507015'
+      - ERROR
+      platforms: []
+      file: knowledge/hardware/chip/hw-chip-ub-ecc-vec.yaml
+      hash: 361a941442fd
+    - id: hw-ecc-uncorrectable
+      title: 不可纠正 ECC（Uncorrectable ECC）：HBM 双比特错误，业务可能中断
+      category: chip
+      tags:
+      - 芯片-ECC
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - npu-smi 的 ECC 计数里双比特（Double Bit）错误非 0
+      sig:
+      - (?i)UncorrectableEccErrorCount
+      - (?i)Uncorrectable \(Fatal\) error
+      tok: []
+      platforms: []
+      file: knowledge/hardware/chip/hw-ecc-uncorrectable.yaml
+      hash: da70486afd1f
+    cluster:
+    - id: hw-cluster-fabric-cpu-overtemp
+      title: Fabric 平面 CPU 过温（ALM-0x1E000011）
+      category: cluster
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC/事件上报 ALM-0x1E000011
+      sig:
+      - (?i)ALM-0x1E000011
+      - (?i)Fabric Plane CPU Overtemperature
+      tok:
+      - '0x1E000011'
+      platforms: []
+      file: knowledge/hardware/cluster/hw-cluster-fabric-cpu-overtemp.yaml
+      hash: 50f07c551d4e
+    - id: hw-cluster-fabric-heartbeat
+      title: iBMC 与 Fabric Plane 心跳异常（ALM-0x1A000017）
+      category: cluster
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A000017
+      sig:
+      - (?i)ALM-0x1A000017
+      - (?i)Abnormal Heartbeat Between iBMC and Fabric Plane
+      tok:
+      - '0x1A000017'
+      platforms: []
+      file: knowledge/hardware/cluster/hw-cluster-fabric-heartbeat.yaml
+      hash: f6072c04cf64
+    - id: hw-cluster-fabric-lsw-temp-minor
+      title: Fabric 平面 LSW 芯片过温（轻微，ALM-0x1E000009）
+      category: cluster
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1E000009
+      sig:
+      - (?i)ALM-0x1E000009
+      - (?i)Fabric Plane LSW Chip Overtemperature
+      tok:
+      - '0x1E000009'
+      platforms: []
+      file: knowledge/hardware/cluster/hw-cluster-fabric-lsw-temp-minor.yaml
+      hash: c2a1f7c9bdcd
+    - id: hw-cluster-fabric-overtemp
+      title: Fabric 平面 LSW 芯片过温（ALM-0x1E00000D）
+      category: cluster
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1E00000D
+      sig:
+      - (?i)ALM-0x1E00000D
+      - (?i)Fabric Plane LSW Chip Overtemperature
+      tok:
+      - '0x1E00000D'
+      platforms: []
+      file: knowledge/hardware/cluster/hw-cluster-fabric-overtemp.yaml
+      hash: 22be37cb0104
+    - id: hw-cluster-fabric-plane-chip
+      title: Fabric Plane LSW 芯片故障（ALM-0x1E000015）
+      category: cluster
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1E000015
+      sig:
+      - (?i)ALM-0x1E000015
+      - (?i)Fabric Plane LSW Chip Fault
+      tok:
+      - '0x1E000015'
+      platforms: []
+      file: knowledge/hardware/cluster/hw-cluster-fabric-plane-chip.yaml
+      hash: a8b459d1271e
+    - id: hw-cluster-fabric-switch-overtemp
+      title: Fabric 平面交换芯片过温（ALM-0x1E000035）
+      category: cluster
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1E000035
+      sig:
+      - (?i)ALM-0x1E000035
+      - (?i)Fabric Plane Switch Chip Overtemperature
+      tok:
+      - '0x1E000035'
+      platforms: []
+      file: knowledge/hardware/cluster/hw-cluster-fabric-switch-overtemp.yaml
+      hash: 26a53b55b059
+    link:
+    - id: hw-link-cqe-error
+      title: 执行期 CQE 错误：先按 IPv4/IPv6 区分 RoCE 与 UB
+      category: link
+      tags:
+      - 链路-CQE错误
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - '{''报错 An error CQE occurred during operator execution. Local information'': ''...''}'
+      sig:
+      - '(?i)An error CQE occurred during operator execution\.\s*Local information:'
+      - (?i)TASK_UB_INLINE_WRITE
+      tok: []
+      platforms: []
+      file: knowledge/hardware/link/hw-link-cqe-error.yaml
+      hash: 5ef78232bf6e
+    - id: hw-link-expand-retimer-temp
+      title: 扩展板 retimer 温度读取失败（ALM-0x5D00001D）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC/事件上报 ALM-0x5D00001D
+      sig:
+      - (?i)ALM-0x5D00001D
+      - (?i)temperature of the retimer chip
+      tok:
+      - '0x5D00001D'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-expand-retimer-temp.yaml
+      hash: 5ec2c37cfbd5
+    - id: hw-link-hiam-bandwidth
+      title: HiAM 带宽下降（ALM-0x5E00000D）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5E00000D
+      sig:
+      - (?i)ALM-0x5E00000D
+      - (?i)bandwidth decreased
+      tok:
+      - '0x5E00000D'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-hiam-bandwidth.yaml
+      hash: cbefc12b0667
+    - id: hw-link-hiam-link-speed
+      title: HiAM 模组链路降速（ALM-0x5E00000B）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5E00000B
+      sig:
+      - (?i)ALM-0x5E00000B
+      - (?i)link speed decreased
+      tok:
+      - '0x5E00000B'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-hiam-link-speed.yaml
+      hash: 00070a0ce79a
+    - id: hw-link-mainboard-optical-high-temp
+      title: 主板光模块温度过高（ALM-0x100000EB）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100000EB
+      sig:
+      - (?i)ALM-0x100000EB
+      - (?i)主板光模块温度过高
+      tok:
+      - '0x100000EB'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-mainboard-optical-high-temp.yaml
+      hash: 986321a51c4a
+    - id: hw-link-mainboard-optical-read-fail
+      title: 主板光模块温度读取失败（ALM-0x100000ED）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100000ED
+      sig:
+      - (?i)ALM-0x100000ED
+      - (?i)Failed to Read the Optical Module Temperature on the Mainboard
+      tok:
+      - '0x100000ED'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-mainboard-optical-read-fail.yaml
+      hash: 11ce05d0730a
+    - id: hw-link-onboard-optical-temp
+      title: 板载光模块高温严重告警（ALM-0x100F0027）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100F0027
+      sig:
+      - (?i)ALM-0x100F0027
+      - (?i)optical module .* temperature .* exceeds
+      tok:
+      - '0x100F0027'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/link/hw-link-onboard-optical-temp.yaml
+      hash: 8593d7361fa9
+    - id: hw-link-optical-access-fail
+      title: 光模块访问失败（ALM-0x29000023）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x29000023（Minor）
+      sig:
+      - (?i)ALM-0x29000023
+      - (?i)Failed to access the internal register of the .* optical module
+      tok:
+      - '0x29000023'
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/link/hw-link-optical-access-fail.yaml
+      hash: ba5f00c06fe8
+    - id: hw-link-optical-temp-low
+      title: 网卡光模块温度过低（ALM-0x29000015）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x29000015
+      sig:
+      - (?i)ALM-0x29000015
+      - (?i)optical module .* temperature .* below threshold
+      tok:
+      - '0x29000015'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-optical-temp-low.yaml
+      hash: 19f1b6c1c2cb
+    - id: hw-link-optical-temp-read-fail
+      title: 光模块温度读取失败（ALM-0x0D000019）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0D000019
+      sig:
+      - (?i)ALM-0x0D000019
+      - (?i)光模块温度读取失败
+      tok:
+      - '0x0D000019'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-optical-temp-read-fail.yaml
+      hash: 2ba99d402f60
+    - id: hw-link-pcie-aer-alarm
+      title: NPU PCIe 链路 AER 错误（ALM 0x000E002D）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 告警说明 PCIe 链路状态存在 AER 错误
+      sig:
+      - (?i)0x000E002D
+      - (?i)NPU PCIe链路状态存在AER错误
+      tok:
+      - '0x000E002D'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-pcie-aer-alarm.yaml
+      hash: 0d8602a5064e
+    - id: hw-link-pcie-init-alarm
+      title: PCIe 卡初始化错误（ALM-0x080000A5）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x080000A5
+      sig:
+      - (?i)ALM-0x080000A5
+      - (?i)PCIe Card Initialization Error
+      tok:
+      - '0x080000A5'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/link/hw-link-pcie-init-alarm.yaml
+      hash: 7ced9ff57f4e
+    - id: hw-link-pcie-label-fail
+      title: PCIe 卡电子标签读取失败（ALM-0x08000007）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x08000007（轻微）
+      sig:
+      - (?i)ALM-0x08000007
+      - (?i)Failed to obtain electronic label data
+      tok:
+      - '0x08000007'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-pcie-label-fail.yaml
+      hash: 7b468ed3a704
+    - id: hw-link-pcie-mce-aer
+      title: PCIe 卡 MCE/AER 故障（ALM-0x08000001）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x08000001（紧急）
+      sig:
+      - (?i)ALM-0x08000001
+      - (?i)PCIe Card MCE/AER Fault
+      tok:
+      - '0x08000001'
+      platforms: []
+      file: knowledge/hardware/link/hw-link-pcie-mce-aer.yaml
+      hash: 210247c24be7
+    - id: hw-link-port-down
+      title: transport 初始化失败：The network port is down
+      category: link
+      tags:
+      - 链路-端口与光模块
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - '{''报错 Device <id> transport init error. Reason'': ''The network port is down.''}'
+      sig:
+      - (?i)transport init error\.\s*Reason:\s*The network port is down
+      tok: []
+      platforms: []
+      file: knowledge/hardware/link/hw-link-port-down.yaml
+      hash: 0cf63dc6787b
+    - id: hw-link-slim-cable
+      title: SLIM 线缆连接错误（ALM-0x28000013）
+      category: link
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x28000013
+      sig:
+      - (?i)ALM-0x28000013
+      - (?i)Incorrect Connection of the SLIM Cable
+      tok:
+      - '0x28000013'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/link/hw-link-slim-cable.yaml
+      hash: 05cada3e37a4
+    - id: hw-link-switch-module
+      title: NPU 与交换板器件链路异常（ALM-0x14000011）
+      category: link
+      tags:
+      - 链路-交换板
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x14000011
+      sig:
+      - (?i)ALM-0x14000011
+      - (?i)NPU与交换板器件链路异常
+      tok:
+      - '0x14000011'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/link/hw-link-switch-module.yaml
+      hash: 50b05749276d
+    - id: hw-link-ubx-plane-down
+      title: UBX 单平面下电：ub port link down，HCCL 建链超时
+      category: link
+      tags:
+      - 链路-UB平面
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - UB 端口 link_status down，端口表显示 DOWN
+      sig:
+      - (?i)ub port link down
+      - (?i)ras_code=0x81b18603
+      tok:
+      - '0x81b18603'
+      platforms:
+      - A5-950
+      file: knowledge/hardware/link/hw-link-ubx-plane-down.yaml
+      hash: 6fa9288f6d43
+    power:
+    - id: hw-power-12v-overvoltage
+      title: NPU 12V 过压（ALM-0x5600000B）
+      category: power
+      tags:
+      - 供电-过压
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5600000B
+      sig:
+      - (?i)ALM-0x5600000B
+      - (?i)12V voltage.*exceeds the overvoltage threshold
+      tok:
+      - '0x5600000B'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-12v-overvoltage.yaml
+      hash: 7e046f72737d
+    - id: hw-power-adapter-cpld
+      title: 电源转接板 CPLD 自检异常（ALM-0x1900000D）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1900000D（Major）
+      sig:
+      - (?i)ALM-0x1900000D
+      - (?i)Power supply Expansion board CPLD self-test
+      tok:
+      - '0x1900000D'
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/power/hw-power-adapter-cpld.yaml
+      hash: dec2229e7f6a
+    - id: hw-power-bmc-overtemp
+      title: BMC 核心温度过高（ALM-0x1A000041）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x1A000041（轻微）
+      sig:
+      - (?i)ALM-0x1A000041
+      - (?i)BMC核心温度过高
+      tok:
+      - '0x1A000041'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-bmc-overtemp.yaml
+      hash: c919116a6029
+    - id: hw-power-cable-connect
+      title: 电源线缆连接错误（ALM-0x28000017）
+      category: power
+      tags:
+      - 供电-线缆
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x28000017
+      sig:
+      - (?i)ALM-0x28000017
+      - (?i)电源线缆连接错误
+      tok:
+      - '0x28000017'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-cable-connect.yaml
+      hash: d74c756bc543
+    - id: hw-power-dimm-vpp-overvoltage
+      title: DIMM VPP1 过压（ALM-0x0100001B）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0100001B
+      sig:
+      - (?i)ALM-0x0100001B
+      - (?i)DIMM VPP1 Overvoltage
+      tok:
+      - '0x0100001B'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-dimm-vpp-overvoltage.yaml
+      hash: c6cae2a3d6ae
+    - id: hw-power-dimm-vpp-under
+      title: DIMM VPP1 欠压（ALM-0x01000019）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x01000019
+      sig:
+      - (?i)ALM-0x01000019
+      - (?i)DIMM VPP 1 voltage .* lower than the undervoltage threshold
+      tok:
+      - '0.9'
+      - '0x01000019'
+      - '1.2'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-dimm-vpp-under.yaml
+      hash: 890eceedcdc5
+    - id: hw-power-fan-backplane
+      title: 风扇背板电源故障（ALM-0x18000003）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x18000003
+      sig:
+      - (?i)ALM-0x18000003
+      - (?i)风扇背板电源故障
+      tok:
+      - '0x18000003'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-fan-backplane.yaml
+      hash: 8a9d4c2a8f74
+    - id: hw-power-hiam-overvoltage
+      title: HiAM 过压（ALM-0x5E000007）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5E000007
+      sig:
+      - (?i)ALM-0x5E000007
+      - (?i)HiAM .* voltage is too high
+      tok:
+      - '0x5E000007'
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/power/hw-power-hiam-overvoltage.yaml
+      hash: 7b08bff79e67
+    - id: hw-power-hiam-voltage
+      title: HiAM 电压获取失败（ALM-0x5E000001）
+      category: power
+      tags:
+      - 供电-HiAM电压
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x5E000001
+      sig:
+      - (?i)ALM-0x5E000001
+      - (?i)Failed to obtain voltage on the HiAM
+      tok:
+      - '0x5E000001'
+      platforms:
+      - A3-910C
+      file: knowledge/hardware/power/hw-power-hiam-voltage.yaml
+      hash: 8ca65ad9c6e0
+    - id: hw-power-mainboard-5v
+      title: 主板 5V 过压（ALM-0x10000007）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x10000007
+      sig:
+      - (?i)ALM-0x10000007
+      - (?i)System 5 V Overvoltage
+      tok:
+      - '0x10000007'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/power/hw-power-mainboard-5v.yaml
+      hash: 6bb9f5cd7f6c
+    - id: hw-power-mainboard-standby-under
+      title: 主板待机 1.8V 欠压（ALM-0x100000A1）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100000A1
+      sig:
+      - (?i)ALM-0x100000A1
+      - (?i)Mainboard Standby 1.8 V Undervoltage
+      tok:
+      - '0x100000A1'
+      - '1.8'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-mainboard-standby-under.yaml
+      hash: 8452c3ea69e1
+    - id: hw-power-memory-overtemp
+      title: 内存过温（ALM-0x01000001）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x01000001
+      sig:
+      - (?i)ALM-0x01000001
+      - (?i)Memory Overtemperature
+      tok:
+      - '0x01000001'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-memory-overtemp.yaml
+      hash: 6ac57bbf9a24
+    - id: hw-power-npu-core-temp
+      title: NPU 核心温度过高（ALM-0x56000001）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x56000001（轻微）
+      sig:
+      - (?i)ALM-0x56000001
+      - (?i)NPU核心温度过高
+      tok:
+      - '0x56000001'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-npu-core-temp.yaml
+      hash: 3d8b7b3c9e33
+    - id: hw-power-npu-overheat-shutdown
+      title: NPU 过热关机（ALM-0x56000009）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x56000009（紧急）
+      sig:
+      - (?i)ALM-0x56000009
+      - (?i)NPU过热关机
+      tok:
+      - '0x56000009'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-npu-overheat-shutdown.yaml
+      hash: d6887006be13
+    - id: hw-power-npu-overtemp-edge
+      title: 边缘 NPU 过温（ALM 0x000E003B）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM 0x000E003B
+      sig:
+      - (?i)0x000E003B
+      - (?i)NPU Overtemperature
+      tok:
+      - '0x000E003B'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-npu-overtemp-edge.yaml
+      hash: 61043464bedc
+    - id: hw-power-npu-pmu-panic
+      title: NPU 主 PMU Panic 错误（ALM 0x000E0010）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM 0x000E0010
+      sig:
+      - (?i)0x000E0010
+      - (?i)NPU主PMU Panic错误
+      tok:
+      - '0x000E0010'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-npu-pmu-panic.yaml
+      hash: b130f7d3c3bf
+    - id: hw-power-npu-vrd-temp
+      title: NPU VRD 温度过高（ALM-0x56000015）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x56000015（轻微）
+      sig:
+      - (?i)ALM-0x56000015
+      - (?i)NPU VRD温度过高
+      tok:
+      - '0x56000015'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-npu-vrd-temp.yaml
+      hash: 75861199b064
+    - id: hw-power-pch-prim-overvoltage
+      title: PCH PRIM 1.05V 过压（ALM-0x27000015）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x27000015
+      sig:
+      - (?i)ALM-0x27000015
+      - (?i)PCH PRIM 1.05 V Overvoltage
+      tok:
+      - '0x27000015'
+      - '1.05'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pch-prim-overvoltage.yaml
+      hash: 570470bc026f
+    - id: hw-power-pch-vpvnn-read-fail
+      title: PCH VPvNN 电压读取失败（ALM-0x27000013）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x27000013
+      sig:
+      - (?i)ALM-0x27000013
+      - (?i)Failed to Read PCH VPvNN Voltage
+      tok:
+      - '0x27000013'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pch-vpvnn-read-fail.yaml
+      hash: 9754d2c26d02
+    - id: hw-power-pcie-card-overtemp
+      title: PCIe 卡过温（ALM-0x0800000B）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0800000B
+      sig:
+      - (?i)ALM-0x0800000B
+      - (?i)PCIe Card Overtemperature
+      tok:
+      - '0x0800000B'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pcie-card-overtemp.yaml
+      hash: 126f0329402c
+    - id: hw-power-pcie-card-temp-minor
+      title: PCIe 卡温度过高（ALM-0x08000003）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x08000003
+      sig:
+      - (?i)ALM-0x08000003
+      - (?i)PCIe卡温度过高
+      tok:
+      - '0x08000003'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pcie-card-temp-minor.yaml
+      hash: a422aed1c174
+    - id: hw-power-pcie-cpu-overtemp
+      title: PCIe 标卡 CPU 过温（ALM-0x0800000F）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0800000F
+      sig:
+      - (?i)ALM-0x0800000F
+      - (?i)PCIe标卡CPU温度过高
+      tok:
+      - '0x0800000F'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pcie-cpu-overtemp.yaml
+      hash: d842e5510b93
+    - id: hw-power-pcie-cpu-temp-minor
+      title: PCIe 标卡 CPU 温度过高（轻微，ALM-0x0800000D）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0800000D
+      sig:
+      - (?i)ALM-0x0800000D
+      - (?i)PCIe标卡CPU温度过高
+      tok:
+      - '0x0800000D'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pcie-cpu-temp-minor.yaml
+      hash: ea37c0d3402b
+    - id: hw-power-pcie-temp-read-fail
+      title: PCIe 标卡温度读取失败（ALM-0x08000005）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC/事件上报 ALM-0x08000005
+      sig:
+      - (?i)ALM-0x08000005
+      - (?i)PCIe标卡温度读取失败
+      tok:
+      - '0x08000005'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-pcie-temp-read-fail.yaml
+      hash: 02c94f13e152
+    - id: hw-power-psu-comm-fail
+      title: PSU 通信失败（ALM-0x03000013）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x03000013
+      sig:
+      - (?i)ALM-0x03000013
+      - (?i)Communication with PSU Failed
+      tok:
+      - '0x03000013'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-psu-comm-fail.yaml
+      hash: 407c586d23ac
+    - id: hw-power-psu-contact
+      title: 电源模块接触不良（ALM-0x0300004D）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0300004D
+      sig:
+      - (?i)ALM-0x0300004D
+      - (?i)电源模块接触不良
+      tok:
+      - '0x0300004D'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/power/hw-power-psu-contact.yaml
+      hash: d65b1d43e7fd
+    - id: hw-power-psu-fan-fault
+      title: 电源模块风扇故障（ALM-101228）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-101228
+      sig:
+      - (?i)ALM-101228|101228
+      - (?i)The fan of PSU .* is faulty
+      tok:
+      - '101228'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-psu-fan-fault.yaml
+      hash: 9002cc76f0e2
+    - id: hw-power-psu-prewarning
+      title: PSU 预警（ALM-0x0300000B）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x0300000B
+      sig:
+      - (?i)ALM-0x0300000B
+      - (?i)Power Supply Prewarning
+      tok:
+      - '0x0300000B'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-psu-prewarning.yaml
+      hash: 3a31369ba2a8
+    - id: hw-power-psu-undervoltage
+      title: PSU 输出欠压或无输出（ALM-0x03000017）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x03000017
+      sig:
+      - (?i)ALM-0x03000017
+      - (?i)Power Output Undervoltage or No Output
+      tok:
+      - '0x03000017'
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/power/hw-power-psu-undervoltage.yaml
+      hash: efbf3070e9ee
+    - id: hw-power-standby-1v8
+      title: 待机 1.8V 读取失败（ALM-0x100000A5）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC 上报 ALM-0x100000A5
+      sig:
+      - (?i)ALM-0x100000A5
+      - (?i)STANDBY 1.8V电压读取失败
+      tok:
+      - '0x100000A5'
+      - STANDBY
+      platforms: []
+      file: knowledge/hardware/power/hw-power-standby-1v8.yaml
+      hash: 3aa211abc84c
+    - id: hw-power-switch-mezz-12v
+      title: 交换扣卡 12V 电压过低（ALM-0x1F00000F）
+      category: power
+      tags:
+      - 硬件告警
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - iBMC/事件上报 ALM-0x1F00000F
+      sig:
+      - (?i)ALM-0x1F00000F
+      - (?i)交换扣卡12V电压过低
+      tok:
+      - '0x1F00000F'
+      platforms: []
+      file: knowledge/hardware/power/hw-power-switch-mezz-12v.yaml
+      hash: fcf0d25b9b2b
+    - id: hw-temp-over-limit
+      title: NPU 温度超过阈值（TemperatureOverUpperLimit）
+      category: power
+      tags:
+      - 供电-过温
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 云监控出现 TemperatureOverUpperLimit 事件
+      sig:
+      - (?i)TemperatureOverUpperLimit
+      tok: []
+      platforms: []
+      file: knowledge/hardware/power/hw-temp-over-limit.yaml
+      hash: f5ae2c92ea92
+    server:
+    - id: hw-driver-abnormal
+      title: NPU 驱动异常（NpuDriverAbnormalWarning）
+      category: server
+      tags:
+      - 整机-驱动异常
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 云监控出现 NpuDriverAbnormalWarning 事件
+      sig:
+      - (?i)NpuDriverAbnormalWarning
+      tok: []
+      platforms: []
+      file: knowledge/hardware/server/hw-driver-abnormal.yaml
+      hash: d32819f7d99f
+    - id: hw-drv-boot-8010
+      title: npu-smi 报 -8010 且 boot status 16：设备未 boot
+      category: server
+      tags:
+      - 驱动-设备未启动
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - npu-smi info 报 -8010（设备未就绪）
+      sig:
+      - (?i)npu-smi.*-8010
+      - (?i)boot status\s*:?\s*16
+      tok:
+      - '0x19e5'
+      platforms: []
+      file: knowledge/hardware/server/hw-drv-boot-8010.yaml
+      hash: 58c696d48787
+    - id: hw-drvfw-mismatch
+      title: 驱动与固件版本不配套：npu-smi 取不到设备信息，DCMI 初始化失败
+      category: server
+      tags:
+      - 整机-驱动与固件配套
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - npu-smi info 取不到设备信息
+      sig:
+      - (?i)dcmi module initialize failed
+      - (?i)NpuDriverFirmwareMismatch
+      tok: []
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/server/hw-drvfw-mismatch.yaml
+      hash: 5b1fd57942b2
+    - id: hw-fw-order-install
+      title: 先升级驱动再装固件失败：none of the chips are up
+      category: server
+      tags:
+      - 整机-驱动与固件配套
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 覆盖安装或升级时先升级驱动，再安装固件失败
+      sig:
+      - (?i)none of the chips are up
+      - (?i)firmwareDeviceReady failed
+      tok: []
+      platforms:
+      - A2-910B
+      file: knowledge/hardware/server/hw-fw-order-install.yaml
+      hash: 82a30855f114
+    - id: hw-npu-smi-card-not-found
+      title: npu-smi 查询缺少设备（NPUSMICardNotFound）
+      category: server
+      tags:
+      - 整机-设备枚举
+      compat: ''
+      confidence:
+        score: null
+      symptoms:
+      - 云监控出现 NPUSMICardNotFound 事件
+      sig:
+      - (?i)NPUSMICardNotFound
+      tok: []
+      platforms: []
+      file: knowledge/hardware/server/hw-npu-smi-card-not-found.yaml
+      hash: 6d7219bed3bc
   inference/sglang:
     interrupt:
     - id: SGL-PD-HEAP-001
