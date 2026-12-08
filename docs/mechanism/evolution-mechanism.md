@@ -2,7 +2,7 @@
 
 系统在做内容工作的过程中改自己，改出来的东西在下一轮工作中生效。本文是这套机制的技术入口，说明目标、三条环路、一轮演进怎么走、哪一步需要人，以及其余七篇各管什么。
 
-改机制前先分清三条环路与改动落点；一处改动会挡住另一处。
+改机制前先分清三条环路与改动位置；一处改动会挡住另一处。
 
 范围：机制怎么运转、数据落在哪、哪一步需要人、八篇怎么分工。不含单个流程内部的执行规则（`skills/<name>/SKILL.md`）、评估与判定规则（[evaluation.md](evaluation.md)）、记录字段与存储（[records.md](records.md)）、运行节奏与预算（[operations.md](operations.md)）。
 
@@ -94,7 +94,7 @@ flowchart LR
 
 部署 owner 只维护 `sleuth.config.yaml` 与同步模式，不参与每次判定，不算日常使用者。
 
-`self-evolve` 里的“分诊”只指三件事：归类、排优先级、产出候选。它不跑 experiment，不写 conclusion，不产 EV 卡，也不改知识。用户从它那里拿到的是“这一轮有哪些可做的事、建议先做哪条”，不是“哪条改动已经通过”。
+`self-evolve` 里的「分诊」只指三件事：归类、排优先级、产出候选。它不跑 experiment，不写 conclusion，不产 EV 卡，也不改知识。用户从它那里拿到的是「这一轮有哪些可做的事、建议先做哪条」，不是「哪条改动已经通过」。
 
 ```mermaid
 flowchart LR
@@ -172,7 +172,7 @@ flowchart LR
 | [status.md](status.md) | 机制状态表、未建与空转、代码与文件入口 | 要查某条机制落地没有、代码在哪 |
 | [diagnosis-observability.md](diagnosis-observability.md) | 一次诊断记什么、怎么汇总上仓、面板 | 要改 trace 字段、汇总脚本或面板 |
 | [agent-groom.md](agent-groom.md) | 内容维护用的知识快照、语义比对、合入前复核 | 要改 groom 流程或审这类 PR |
-| [ixn-replay.md](ixn-replay.md) | 交互面评测：追问、信息充分性、过早结论 | 要改交互面评测（延后项） |
+| [interaction-replay.md](interaction-replay.md) | 交互面评测：追问、信息充分性、过早结论 | 要改交互面评测（延后项） |
 
 旧路径已删除，不再保留指路页；内容按下表并入：
 

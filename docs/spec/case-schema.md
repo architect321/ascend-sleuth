@@ -75,7 +75,7 @@ case 文件，结算就变成每次改知识条目，观测与知识本体也就
 
 与现场解决计数分开：issue 回放对照的是外部 ground truth（issue resolution / 维护者 fix PR / committer 确认），它证明的是「内容对不对」，不证明「现场解决了没有」——后者只由现场回报写入使用记录。
 
-- `consistent`：外部验证一致（同等 score 下排序优先）。语义是「该 issue 既不是它的来源、也未在正文被引用」，不是「信息独立」——case 与样本出自同一族判词或同一 fix PR 的关联无法机械识别，这点是半硬的。
+- `consistent`：外部验证一致（同等 score 下排序优先）。语义是「该 issue 既不是它的来源、也未在正文被引用」，不是「信息独立」——case 与样本出自同一族结论或同一 fix PR 的关联无法机械识别，这点需人工确认。
 - `self_consistent`：非独立命中，两种：replay issue 即 case 来源（自证），或 replay issue 在 case 正文里被引用（是该 case 的撰写依据——命中结论就是写 case 时从它那儿读来的，记 consistent 等于一份证据数两次）。
 - `inconsistent`：命中但结论与 resolution 不符（复审信号）。
 
@@ -100,6 +100,8 @@ case 文件，结算就变成每次改知识条目，观测与知识本体也就
 怎么判定：`ref` 必须存在、`role` 必须合法，由 [verify_references.py](../../scripts/verify_references.py) 校验。反向视图（哪些 case 引用了某词条）由该脚本派生，绝不存到词条侧——一条关系只存一次。
 
 同类的跨面关联还有 `related_entries`（可选）：软件 case 指向设备面条目（如 `hw-drvfw-mismatch`），表示「根因在这一层，动作看这条目」。只在根因跨到设备面、且库里**已有**对应条目时写；没有条目不要为了链接而造条目——条目要「签名唯一决定动作 + 可回放样本」两样齐。单向：条目侧不存反向字段。`id` 必须存在于非默认域的条目里，由 `verify_case_draft.py` 校验。
+
+诊断侧在候选确认命中后按它读条目（`skills/diagnose/references/steps/4-verify.md`），条目动作按硬件流程的 severity 规则输出。写侧见 `skills/to-postmortem/SKILL.md`。
 
 ### 3.7 `score_override`：{score, reason, by}
 
@@ -132,13 +134,13 @@ case 文件，结算就变成每次改知识条目，观测与知识本体也就
 
 ## 5 哪几条能机检
 
-已进 CI（`.github/workflows/kb-checks.yml`）：
+已进 CI（`.github/workflows/kb-checks.yml`）：`case-structure` / `index-freshness` / `metrics-validation` / `reference-validation` 四个 job，各跑哪些命令、各拦什么，本文不再逐条复述，现查：
 
-- `case-structure` job 跑 `python3 scripts/verify_case_draft.py --all`：必需字段、三个枚举（`category` / `severity` / `fix_type`）、`ref_knowledge` 的悬挂与 active 校验、`expected` 的正则可编译且无空分支。
-- `index-freshness` job 先跑 `python3 scripts/rebuild_generated.py`，再跑 `python3 scripts/build_index.py --check`：每条 case 都有读侧索引行（覆盖检查），且全库条目 id 唯一、案例文件名与 id 一致；main 上的索引由 `rebuild-generated` job 重建并提交。
-- `case-structure` job 跑 `python3 scripts/score_entries.py --check-overrides`：`score_override` 若填则必带 `reason` 与 `by`、`score` 在 `[0, 1]`。
-- `metrics-validation` job 跑 `python3 scripts/verify_entry_activity.py` 与 `python3 scripts/build_entry_activity.py --check`：使用记录的行形状、`(run, kind, id)` 唯一、条目的计数键都对应真实存在的条目，生成物与源一致。
-- `reference-validation` job 跑 `python3 scripts/verify_references.py --check`：解析全部 case YAML 算派生计数。
+```bash
+grep -n -B1 -A6 "^  \(case-structure\|index-freshness\|metrics-validation\|reference-validation\):" .github/workflows/kb-checks.yml
+```
+
+本地预跑与 case 校验同一条起手式：`python3 scripts/verify_case_draft.py --all`（必需字段、枚举、`ref_knowledge` 悬挂、`expected` 正则可编译由它拦）。
 
 只能人审：
 

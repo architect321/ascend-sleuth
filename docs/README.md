@@ -6,7 +6,7 @@
 
 ## 1 这是什么
 
-`docs/` 是这套系统的文档层，按"什么时候读"分五层：规范、演进机制、操作指南、计划与就绪度、决策留痕。目录名就是层次名，路径里就能看出这篇是给谁的。
+`docs/` 是这套系统的文档层，按"什么时候读"分五层：规范、演进机制、操作指南、计划与就绪度、决策记录。目录名就是层次名，路径里就能看出这篇是给谁的。
 
 ## 2 它解决什么问题
 
@@ -44,7 +44,7 @@
 - [design-principles.md](../docs/spec/design-principles.md) — 十一条规范性条文——一切设计、实现、修复与演进的依据
 - [design-theory.md](../docs/spec/design-theory.md) — 四公理 → 公式 → 原则的完整推导链（原则的生成处）
 - [writing-norms.md](../docs/spec/writing-norms.md) — 人读/审阅文本的行文规范（词句层：口径以本文件为准）：共用条目、必须保留的原值、各面的共用与定制判定、哪些能硬化；篇章结构口径见 skills/doc-standards/
-- [test-portability.md](../docs/spec/test-portability.md) — 测试在 Windows/Linux/macOS 上同一结论的判定口径（编码、路径、字节夹具、平台 API、外网用例），以及哪几条已进 CI、哪几条只能人审
+- [test-portability.md](../docs/spec/test-portability.md) — 测试在 Windows/Linux/macOS 上同一结论的判定口径（编码、路径、字节级样例、平台 API、外网用例），以及哪几条已进 CI、哪几条只能人审
 - [terminology.md](../docs/spec/terminology.md) — 内部行话、易混词与禁用词：禁用词改写、五个英文词的一译一义、六个多义词按语境改；业界通用词不进表
 
 **演进机制（改机制本身才读；日常不必读）**
@@ -55,7 +55,7 @@
 - [evaluation.md](../docs/mechanism/evaluation.md) — 评估对象与评估集、rubric、配对判定、成本、版本，以及评估台（arena）的池与结论
 - [records.md](../docs/mechanism/records.md) — 记录与数据契约：改进项卡 schema、样本、执行、结论、接口、存储归属、版本坐标
 - [operations.md](../docs/mechanism/operations.md) — 运行节奏：触发入口、运行模式与授权、停止条件、每周流程、采样、内容维护、长期任务
-- [ixn-replay.md](../docs/mechanism/ixn-replay.md) — 交互面评测（延后项）：追问、信息充分性、过早结论的样本、评分与门槛
+- [interaction-replay.md](../docs/mechanism/interaction-replay.md) — 交互面评测（延后项）：追问、信息充分性、过早结论的样本、评分与门槛
 - [diagnosis-observability.md](../docs/mechanism/diagnosis-observability.md) — 一次诊断记什么字段、怎么汇总上仓、与知识库的解耦、反馈联动、指标清单与面板；取舍在 ADR-0011
 - [status.md](../docs/mechanism/status.md) — 机制状态总表、未建与空转、代码与文件入口对照、相邻文档分工（全库唯一一份）
 - [agent-groom.md](../docs/mechanism/agent-groom.md) — Agent Groom 的知识快照、有界语义比对、证据绑定、合入前复核与收尾撤销
@@ -81,11 +81,11 @@
 - [roadmap.md](../docs/plan/roadmap.md) — 闸门驱动的演进计划（每个事项的入口条件与验收标准）
 - [rollout-assessment.md](../docs/plan/rollout-assessment.md) — 对照原则的四层就绪度评估与推广动作清单
 
-**决策留痕（查"当初为什么这样选"时读）**
+**决策记录（查"当初为什么这样选"时读）**
 *你想推翻某个既有选择，需要先看它当时的论证与重评条件*
 
 - `docs/adr/` — 架构决策记录（软版本匹配 / 不引入 RAG / 容量治理 / 先验知识层等）
-  - [0001](../docs/adr/0001-soft-version-matching.md)、[0002](../docs/adr/0002-retrieval-no-rag-lightweight-index.md)、[0003](../docs/adr/0003-platform-portability.md)、[0004](../docs/adr/0004-capacity-governance.md)、[0005](../docs/adr/0005-knowledge-consumption-split.md)、[0006](../docs/adr/0006-knowledge-ingest-dedup.md)、[0008](../docs/adr/0008-prior-knowledge-framework.md)、[0009](../docs/adr/0009-counterfactual-replay-exploration-policy.md)、[0011](../docs/adr/0011-diagnosis-observability-data-plane.md)、[0012](../docs/adr/0012-generated-views-main-owned.md)、[0013](../docs/adr/0013-field-metrics-reporting.md)、[0014](../docs/adr/0014-hardware-domain-pack.md)
+  - [0001](../docs/adr/0001-soft-version-matching.md)、[0002](../docs/adr/0002-retrieval-no-rag-lightweight-index.md)、[0003](../docs/adr/0003-platform-portability.md)、[0004](../docs/adr/0004-capacity-governance.md)、[0005](../docs/adr/0005-knowledge-consumption-split.md)、[0006](../docs/adr/0006-knowledge-ingest-dedup.md)、[0008](../docs/adr/0008-prior-knowledge-framework.md)、[0009](../docs/adr/0009-counterfactual-replay-exploration-policy.md)、[0011](../docs/adr/0011-diagnosis-observability-data-plane.md)、[0012](../docs/adr/0012-generated-views-main-owned.md)、[0013](../docs/adr/0013-field-metrics-reporting.md)、[0014](../docs/adr/0014-hardware-domain-pack.md)、[0015](../docs/adr/0015-cross-domain-consumption.md)
 <!-- END generated: docs-index -->
 
 ## 5 不覆盖什么

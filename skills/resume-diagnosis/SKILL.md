@@ -45,9 +45,9 @@ description: >
 
 **先清反馈债——按 `feedback.case` 的取值分三种，别混**：扫到的 state 文件里若有 `feedback.outcome: pending`，先看 `feedback.case` 是**真实 case id**、占位串 `pending-investigation`，还是**空值/缺失**（三种都出现过，定义见 `diagnosis_state.yaml.example`）。
 
-- **真实 case id**（上次命中 case 并给了可应用 fix）：追问“上次 <case-id> 的 fix 应用后解决了吗？（解决 / 没解决 / 部分解决）”——trace 记 `{action: feedback, case, outcome}`、把 `feedback.outcome` 从 `pending` 改成实际结果，再进入续接——**计数不在这里写**，由知识整理收尾的结算步骤落进条目使用记录。
-- **占位串 `pending-investigation`**（没命中 case，只给了建议）：**不念这个占位串**（它不是 case id），也**不要求记 feedback 结算**（没有 case 可结算，结算脚本只会跳过它）。这类单等的是**现场材料**：按顶层 `last_action` 追问上次要求的那几项材料拿到了吗（没有它才退到最近一条 `evidence.missing`），把新证据接回诊断主循环。它**不是终态**——`status` 仍是 `in_progress`；结论出来时结果记在 `status` 与 `summary`，并把遗留的 `feedback.outcome: pending` 清掉（无命中单不用反馈轴承载结果，否则会出现“状态已结、反馈轴仍挂着”的两轴打架）。
-- **空值/缺失**（写了 `outcome: pending` 却没填 `case`）：**一个字都别念**——照字面追问会问出“上次 的 fix 应用后解决了吗”，读者无从判断你在指哪一单。按占位串那一路处理（问现场材料、不记结算），并**顺手把这笔写清**：该单没命中就清掉 pending，确实在等材料就补成 `pending-investigation`。空值悬在那里，下次续接还得再猜一遍。
+- **真实 case id**（上次命中 case 并给了可应用 fix）：追问「上次 <case-id> 的 fix 应用后解决了吗？（解决 / 没解决 / 部分解决）」——trace 记 `{action: feedback, case, outcome}`、把 `feedback.outcome` 从 `pending` 改成实际结果，再进入续接——**计数不在这里写**，由知识整理收尾的结算步骤落进条目使用记录。
+- **占位串 `pending-investigation`**（没命中 case，只给了建议）：**不念这个占位串**（它不是 case id），也**不要求记 feedback 结算**（没有 case 可结算，结算脚本只会跳过它）。这类单等的是**现场材料**：按顶层 `last_action` 追问上次要求的那几项材料拿到了吗（没有它才退到最近一条 `evidence.missing`），把新证据接回诊断主循环。它**不是终态**——`status` 仍是 `in_progress`；结论出来时结果记在 `status` 与 `summary`，并把遗留的 `feedback.outcome: pending` 清掉（无命中单不用反馈轴承载结果，否则会出现「状态已结、反馈轴仍挂着」的两轴打架）。
+- **空值/缺失**（写了 `outcome: pending` 却没填 `case`）：**一个字都别念**——照字面追问会问出「上次 的 fix 应用后解决了吗」，读者无从判断你在指哪一单。按占位串那一路处理（问现场材料、不记结算），并**顺手把这笔写清**：该单没命中就清掉 pending，确实在等材料就补成 `pending-investigation`。空值悬在那里，下次续接还得再猜一遍。
 
 状态与结局词表见仓库根的 `trace-status.yaml`（**不是** `feedback_pending` 那个旧说法）。两条轴各管一件事：`status: resolved` 表示**诊断已收尾**（根因定位明确，或规避已验证而根因未定位——`ending.kind: workaround`），不表示 fix 生效；fix 行不行只由 `feedback.outcome` 记。命中单在给 fix 时挂 `pending`，这里追问后追加 `feedback` 事件改值——**改的是 outcome，不是给 status 补一句"修好了"**（status 早在收尾时就该落）。
 
@@ -86,20 +86,10 @@ description: >
 
 ## 恢复后的约束（继承 diagnose，不降低）
 
-resume 只负责**恢复现场**——恢复后继续的是 `/diagnose` 的完整诊断循环（步骤 2-6），**不是更松的模式**。续接中以下 diagnose 约束**同样生效**（完整定义以 `skills/diagnose/SKILL.md` 为准，此处只列续接时最易被丢失的）：
+resume 只负责**恢复现场**——恢复后继续的是 `/diagnose` 的完整诊断循环（步骤 2-6），**不是更松的模式**。severity 闸门、版本软匹配、证据落盘铁律、连续失败 ≤2 等 diagnose 约束全部同样生效，完整定义见 `skills/diagnose/SKILL.md`（冲突时以 diagnose 为准），此处不逐条复述。仅续接特有的两条：
 
-- **severity 闸门**：`data-loss-risk` 不给 fix，先停/保留现场/通知 owner；`service-affecting` 标 `fix_side_effects`。
-- **命中输出格式 + 强度标注**：结构化推理链 + `已验证/推测/数据` + 分数校准，别甩一句 fix。
-- **经验证后给 fix**：对照已提供信息验证 diagnosis checks，缺就问；`fix_on_mismatch` 带 rollback。
-- **版本软匹配**：compat 不符只降排序分数，不硬排除。
-- **证据落盘铁律**：用户证据完整落 `traces/evidence/<session_id>/`，不写摘要/指纹；每次写 trace 刷新顶层 `updated_at`。
-- **深度排查**：postmortem 层（Tier 3）用 grep；源码分析走 `scripts/src_fetch.py`（复用、不自行 clone）。
-- **误诊归因**：反馈 not_resolved/partial → 读 trace 判 case_error/execution_error。
-- **连续失败 ≤2**：两次未解决转人工，不连续试第三个。
-- **trace 边界**：续接后同样别把流程/设计讨论写进本 trace（走 `_evnote.md`）。
-- **检索面**：若续接中需重新路由/加载（如 active_case 丢失），照 diagnose 的 tier1 / 步骤 2 收尾的先验查询 / 两阶段 tier2 / 阶段 2.5 流程执行——那是续接中必要的重新定位，不是"回到起点"。
-
-> 单一数据源纪律：上表是"易丢项清单"，**权威定义仍在 diagnose**；两者冲突时以 diagnose 为准，并在 diagnose 同步修正。
+- `harness_session` 字段是续接的现场标记，恢复时不覆盖它；
+- `resume` 事件只承载诊断状态（恢复到哪步、待办什么），不掺流程改进内容。
 
 ## 不要做
 

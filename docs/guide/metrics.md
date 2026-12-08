@@ -99,6 +99,7 @@ traces 是各检出各一份的运行时件：在 worktree 里跑知识整理收
 | 误诊率 | 命中了但 fix 没有解决问题的比例 | hit + feedback `not_resolved`/`partial` |
 | 路由准确率 | 最终 root cause 所在 namespace 是否在被加载集合内 | triage `routed` / triage_semantic `namespace` vs hit case 实际 namespace |
 | 执行-误诊归因比 | 误诊中 case 错与执行错的比例 | trace `attribution` 事件 verdict（diagnose 反馈 not_resolved 后自动归因） |
+| 跨面读取 | 读了设备面条目的 session 数 / 根因在设备面但没有读到条目的 session 数 | trace `reference_lookup` 的 `purpose: cross_domain`（前者）与顶层 `root_cause_domain: hardware`（后者，且本单没有读到条目的 cross_domain 事件；`skipped` 不算读过）。前者看链接有没有被用上，后者看链接没写或写了没被读（本列不分这两种）；两个都是按 session 的确定性计数 |
 | 按类命中 | interrupt / precision / performance 各自的命中率 | trace triage/triage_semantic 的 category vs hit |
 | triage miss 归类 | 未命中里「token 在场而词法层没接住」（真缺陷，进 E2 错例池）/「本来无 token」（级联换挡）/「routed 未记录」（取数字段缺口）各多少 | 每个 session 的 user 文本是否含 token 类信号（错误码/环境变量名/算子名/文件名/版本）与 triage / triage_semantic 事件形态 |
 | 置信度分布 | 低置信（score<0.5）case 占比 | `knowledge/_index.yaml` score 统计（该 score 由 `scripts/score_entries.py` 从条目使用记录加冷启动先验算出，不落在案例里） |
@@ -106,14 +107,14 @@ traces 是各检出各一份的运行时件：在 worktree 里跑知识整理收
 | trace 完整性 | 有 trace 记录的 step / 实际执行 step | proxy：含 triage + 过滤步 |
 | Tier 3 挽救率 | 走 Tier 3 兜底检索且最终 resolved 的比例 | trace `tier3` action |
 | 反馈捕获率 | 回报 fix 结果的 session / 给出 fix 的 session | trace `feedback` action |
-| reference 引用 | 引用次数 / 引用后 resolve 率 / 平台分布 / 消费点分布（`reference_purposes`：collect / signature / background / fix / procedure，进 live 快照）/ 触发三态分布（hit / miss / skipped） | trace `reference_lookup` 事件（引用后 outcome 从 session 最终 status 派生；消费点看 `purpose`——`collect` 是数据缺口的采集面，此前无该值可记，等于零观测）。触发三态（EV-2026-093）看 `outcome`：`hit` 用到、`miss` 查了没命中（指向知识库覆盖缺口）、`skipped` 没查且写了理由（指向流程执行）。三态缺一，"没查"与"查了没命中"同形，消费率无法归因。`skipped` 不计入「引用次数」——那个口径是"查过" |
+| reference 引用 | 引用次数 / 引用后 resolve 率 / 平台分布 / 消费点分布（`reference_purposes`：collect / signature / background / fix / procedure，进 live 快照；`cross_domain` 也记 `reference_lookup`，但它读的是知识层硬件条目，不计入本行指标，跨面单数见「跨面读取」一行）/ 触发三态分布（hit / miss / skipped） | trace `reference_lookup` 事件（引用后 outcome 从 session 最终 status 派生；消费点看 `purpose`——`collect` 是数据缺口的采集面，此前无该值可记，等于零观测）。触发三态（EV-2026-093）看 `outcome`：`hit` 用到、`miss` 查了没命中（指向知识库覆盖缺口）、`skipped` 没查且写了理由（指向流程执行）。三态缺一，"没查"与"查了没命中"同形，消费率无法归因。`skipped` 不计入「引用次数」——那个口径是"查过" |
 | 流程加载与跟随 | 流程加载率（`purpose: procedure` 的会话占比）/ 每条流程的加载次数与跟随深度（`procedure_follow` 的 `steps_executed` 长度 / `branch_taken` 分布）/ 跟随后 resolve 率 | trace `reference_lookup`（purpose=procedure）+ `procedure_follow` 事件。这是流程层唯一的可观测面——没有它就无法判断某条流程该留、该改、该摘（EV-2026-038）。注意：加载率是活动度量不是价值度量（加了触发点必然接近 100%），必须与"跟随后 resolve 率"配对读。注意 `purpose: procedure` 也会计入上表的"reference 引用次数"——该口径自此混装五个消费点（collect / signature / background / fix / procedure），看消费点构成请用 `purpose` 分布，不要只看总数。强度标注（原则十）：加载率是确定性的（来自 `reference_lookup` 事件）；
 跟随深度（`steps_executed` / `branch_taken` / `conflict`）是 agent 自报——属弱观测，只可作趋势与异常信号，
 不可当验收证据；跟随后 resolve 率来自工程师反馈闭环（S1），是本行唯一较强的效果信号 |
 | 零执行评估所需的记录 | 停止原因记了几单 / 未记录几单；同批并发标记与候选全集各记了几条事件；字段违规几处（给总数，另列前 5 条） | trace 顶层 `stop_reason`（词表 = `scripts/trace_metrics.py` 的 `KNOWN_STOP_REASONS`）与 agent 事件的 `parallel_group`、`considered_candidates`。这是用历史记录离线比较探索策略的前提：不知道当时在哪停、哪些动作是同一批并行、筛候选时看过哪些，换一个策略在历史上走一遍就只能按人回忆重讲。未记录数与记了 `unknown` 分开算：前者是记录缺口，后者是当时确实拿不到；旧 trace 没有这些字段属未记录，不回填 |
 | 知识基线切片（`--kb-baseline`，默认关闭） | `kb_behind` 落后 / 最新 / unknown 三组各自的解决率、落后组与最新组的差（百分点），以及 `kb_merge: ff-only` 在有该字段的单里的触发率 | trace 顶层 `kb_behind`（整数或 `unknown`）与 `kb_merge`（`ff-only` / `none`）。解决率判据沿用脚本内 `status == resolved`，分母是组内 session 数；字段缺失（旧 trace）计入 unknown 组，不回填。切片只进人读输出与 `--json`，**不进 live 快照**：`verify_metrics.py` 的 `LIVE_FIELDS` 是白名单，新字段塞进去会被下一期校验拦下；要进 timeline 需另开一张卡同时改白名单与快照 schema |
 | 源码取用切片（`--source-usage`，默认关闭） | `source_analysis` 的仓写法与版本写法种数（按原值计，别名不合并）、`fetch_exit` 分布、`verify` 三态、按仓失败（`fetch_exit` 非零 / `verify` 未命中，T12 的判据）、分字段的未记录数 | agent 事件 `source_analysis` 的 `repo` / `ref` / `fetch_exit` / `verify`。字段缺失按"未记录"分字段计，不回填；越界值报违规，不中断整张表。切片只进人读输出与 `--json`，**不进 live 快照**：理由同上一行的白名单限制 |
-| issue 回放内容验证（口径，数据积累后进 timeline） | case 被 S2 replay 验证的分布：consistent（内容与外部 resolution 一致）/ self_consistent（自证）/ inconsistent（复审） | `.s2-replay/*.result.yaml` → `settle_s2_feedback.py` 结算 → case `validation_record`。口径纪律：consistent ≠ 现场 resolve——S1 现场解决率看条目使用记录里的现场计数（上表命中率/误诊率），issue 回放内容验证是独立通道，进 timeline 时标注 `source: issue-replay`，不与 S1 混算。按检查准入三条件，待 S2 结算有真实数据（≥2 期）后再扩展 verify_metrics 白名单 |
+| issue 回放内容验证（口径，数据积累后进 timeline） | case 被 issue 回放校准（S2，下同）验证的分布：consistent（内容与外部 resolution 一致）/ self_consistent（自证）/ inconsistent（复审） | `.s2-replay/*.result.yaml` → `settle_s2_feedback.py` 结算 → case `validation_record`。口径纪律：consistent ≠ 现场 resolve——S1 现场解决率看条目使用记录里的现场计数（上表命中率/误诊率），issue 回放内容验证是独立通道，进 timeline 时标注 `source: issue-replay`，不与 S1 混算。按检查准入三条件，待 S2 结算有真实数据（≥2 期）后再扩展 verify_metrics 白名单 |
 
 ### 计数与分数分居三处
 
@@ -153,41 +154,14 @@ python3 scripts/build_field.py              # 重建 metrics/field.yaml（主干
 
 ### 快照 schema（`metrics/timeline.yaml`）
 
-每个 period 条目结构固定（由 `trace_metrics.py --emit-yaml` 生成骨架，人复核后 append）：
+每个 period 条目结构固定，字段清单与形状不在本文抄示例，现查：
 
-```yaml
-periods:
-  - period: "2026-W36-live-0829"      # 趋势锚点，必须全局唯一；live 期号规则见下
-    kind: live                      # live（活诊断周期快照）| replay（回放评估）| example（示例）
-    title: "本期诊断指标"
-    recorded_at: "2026-08-29"       # 人复核日期（不可自动戳）
-    source: "metrics_snapshot.py 组装（诊断侧+结构侧+内容流程侧）"
-    sources:                        # 逐块出处（组装命令写入；手写快照可省）
-      diagnose_side: "trace_metrics.py（traces/*.yaml ← 主检出，12 个 session）"
-      structural_side: "index_counts.py 现算 + verify_references.py"
-      content_flow_side: "log_skill_exec.py → tail_exec_log.py"
-    metrics:
-      sessions_total: 12
-      tier2_hit: 3
-      routed_accuracy: {ok: 2, total: 3}
-      misdiagnosis_rate: {ok: 1, total: 3}
-      by_category_hit: {interrupt: {hit: 1, total: 1}}
-      attribution_ratio: {case_error: 1, execution_error: 0}
-      confidence_distribution: {low: 19, total: 42}
-      feedback_capture: {resolved: 1, not_resolved: 1, partial: 0}
-      trace_completeness: {ok: 2, total: 3}
-      vocab_compliance: {ok: 22, total: 22}
-      tier3: {used: 0, saved: 0}
-      reference: {hits: 1, refs: 1}
-      case_total: 158                        # 结构侧
-      reference_total: 130
-      capacity_by_ns: {inference/vllm-ascend: {interrupt: {count: 85, cap: 30}}}
-      content_flow_runs: 4                   # 内容流程侧
-      evolve_check_runs: 1
-      evolve_check_no_signal: 1
-    notes: |
-      # 人复核时补充本期解读（miss 归因、异常说明、非指标信息），可多行
+```bash
+python3 scripts/metrics_snapshot.py --kind live   # 实产一份新快照骨架（字段、结构以它为准，生成 metrics/timeline.d/ 源文件）
+python3 scripts/build_timeline.py --check          # 源与生成物 metrics/timeline.yaml 一致性（CI 同款）
+grep -n "白名单" scripts/verify_metrics.py   # live 指标字段白名单与结构校验规则的实现处
 ```
+
 
 规则：
 - 源与生成物：`metrics/timeline.d/<期号>.yaml` 是源（一期一个文件，各人各写一个不互相覆盖）；
@@ -273,7 +247,7 @@ periods:
 | 面 | 判据（gates.yaml） | 说明 |
 |---|---|---|
 | 新鲜度 | `live_snapshot_max_age_days` / `structural_max_age_days` / `entry_activity_stale_days` | 超期 = 趋势断档（实测：结构侧 10 天没进快照）。`entry_activity_stale_days`（dimension `entry_activity_age_days`）判的是条目使用记录的新鲜度：记录越旧，排序越像在按很久以前的表现排，体检输出里的「记录层」一行报出它 |
-| 越界 | `cell_read_soft_tok`(>8000) / `cell_read_hard_tok`(>=20000) / `fallback_read_soft_tok`(>8000) / `fallback_read_hard_tok`(>=20000) / `feedback_capture_floor`(<=0) | 每条带 `meaning` 与 `action`，报告直接给下一步。容量线按实读 token 判（现算 `scripts/index_read_cost.py`），不按条数——条数只是代理量，实测每条 177 token 而旧政策按 70 估。两条读取路径各判一条线：类视图（category 已定）与 ns 兜底视图（category 未定才读）；先验层与阶段二候选全文只量不判（见下） |
+| 越界 | dimension 清单与阈值现查：`grep -B1 -A4 "dimension:" metrics/gates.yaml`（数值与比较符以该文件为准，本文不抄） | 每条带 `meaning` 与 `action`，报告直接给下一步。容量线按实读 token 判（现算 `scripts/index_read_cost.py`），不按条数——条数只是代理量，实测每条 177 token 而旧政策按 70 估。两条读取路径各判一条线：类视图（category 已定）与 ns 兜底视图（category 未定才读）；先验层与阶段二候选全文只量不判（见下） |
 | 可解读性 | `readability` 规则（如 `source_nonzero`） | 分母/来源无数据时把指标标成不可解读，禁止把 `0/N` 读成"零问题" |
 
 ### 一次诊断的读入账：四个分项，线只加在有证据的地方
@@ -282,8 +256,8 @@ periods:
 
 | 分项 | 何时读 | 判线 |
 |---|---|---|
-| 类视图 `knowledge/_index/<ns>__<category>.list` | category 判出来时（命中路径） | 软 8000 / 硬 20000 |
-| 兜底视图 `knowledge/_index/<ns>.list` | category 没判出来时 | 同一条线（数值同一套推导，单列 dimension 让"哪条路径越线"看得出来） |
+| 类视图 `knowledge/_index/<ns>__<category>.list` | category 判出来时（命中路径） | 现查 `metrics/gates.yaml` 的 `cell_read_soft_tok` / `cell_read_hard_tok` |
+| 兜底视图 `knowledge/_index/<ns>.list` | category 没判出来时 | 同一条线（`fallback_read_soft_tok` / `fallback_read_hard_tok`；单列 dimension 让"哪条路径越线"看得出来，数值现查 `metrics/gates.yaml`） |
 | 先验层（背景索引整读 / 流程选择器 / 分片 / 错误族表） | 步骤 2 收尾与步骤 5 | 不判：检索式读取（一次 grep + ≤5 行），成本不随库大小线性涨 |
 | 阶段二候选全文（≤5 条） | 候选验证 | 不判：上限是"读几条候选"，压低字数等于压低证据量 |
 
@@ -292,7 +266,7 @@ periods:
 为什么必须单独有这一层：`verify_metrics.py` 只验结构（period 唯一/字段合法），
 它不判"该更新的没更新""越界了""这个 0 是没数据还是真没问题"——实测按旧流程走一遍
 （trace_metrics → 复核 → append → verify）不会被告知上述任何一条，指标坏了只能等人想起来。
-检测器不进 CI：安静的一周没有新快照是正常状态，硬门会假红；它服务于知识整理收尾与季度回顾。
+检测器不进 CI：安静的一周没有新快照是正常状态，强制检查会假红；它服务于知识整理收尾与季度回顾。
 
 ### `--check` 的三态：把「体检器坏了」与「本期没事」分开
 
@@ -315,7 +289,7 @@ periods:
 体检器报 `clean（判据全部评过）`——检测器的配置读坏了它自己不会喊。
 现在两种情况都报 2，并逐条点名（`--json` 的 `broken` 字段），
 报告里也给"判据覆盖面"（`闸门 N/M 条已评估 · 可解读性规则 K/L 条已评估`）——
-"没报越界"与"没被检查"从此在数据上可区分。Ascend Sleuth的指标子页首屏据同一份输出显示
+"没报越界"与"没被检查"从此在数据上可区分。Ascend Sleuth 的指标子页首屏据同一份输出显示
 「体检器失效」，而不是"闭环未见阻塞项"。
 
 ### 不可解读：不能把 0/N 读成零问题

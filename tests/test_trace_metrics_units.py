@@ -101,6 +101,8 @@ EXPECTED_METRICS = {
     "reference": {"hits": 1, "refs": 1},
     "reference_outcomes": {"hit": 1, "skipped": 1},
     "reference_purposes": {"fix": 1, "background": 1},
+    "cross_domain_sessions": 0,
+    "cross_domain_unlinked": 0,
     "reference_detail": {"REF-A": {"hits": 1, "resolved": 1}},
     "stop_reasons": {"resolved_confirmed": 1, "halted_ask_user": 1},
     "stop_reason_unrecorded": 1,
@@ -137,6 +139,7 @@ EXPECTED_ROWS = [
     "| reference 消费点分布（collect/signature/background/fix/procedure） | fix 1、background 1 |",
     "|   REF-A | hits 1，引用后 resolved 1/1 (100%) |",
     "| reference 平台分布 | A2-910B 1 |",
+    "| 跨面读取（读条目 / 根因跨面未读条目） | 0 / 0 |",
 ]
 
 
@@ -449,6 +452,75 @@ class ExternalCapabilityRegistryTest(unittest.TestCase):
         self.assertEqual(TM.KNOWN_CAPABILITIES, set(doc["external_capabilities"]))
         self.assertTrue(TM.KNOWN_CAPABILITIES)
 
+
+
+class CrossDomainMetricsTest(unittest.TestCase):
+    """跨面两列：读了设备面条目的 session 数 / 根因跨面但无链接的 session 数。"""
+
+    def test_counts_linked_and_unlinked_sessions(self):
+        states = [
+            # 同一单两条跨面事件仍按 session 只算一次；root_cause_domain 归一后再判
+            {"session_id": "a", "root_cause_domain": "hardware",
+             "trace": [{"action": "reference_lookup", "ref_id": "hw-a",
+                        "purpose": "cross_domain", "outcome": "hit"},
+                       {"action": "reference_lookup", "ref_id": "hw-b",
+                        "purpose": "cross_domain", "outcome": "miss"}]},
+            # 大小写与空格要先归一：去掉归一化，这一单会掉出右列，测试因此变红
+            {"session_id": "b", "root_cause_domain": " Hardware ",
+             "trace": [{"action": "triage"}]},
+            {"session_id": "c", "trace": [{"action": "triage"}]},
+            # skipped 是"没查"，不算读过：根因跨面的这单进右列
+            {"session_id": "d", "root_cause_domain": "hardware",
+             "trace": [{"action": "reference_lookup", "ref_id": "hw-c",
+                        "purpose": "cross_domain", "outcome": "skipped"}]},
+            # 非法取值记违规，不静默落到 0/0
+            {"session_id": "e", "root_cause_domain": "gpu", "trace": []},
+        ]
+        m, detail = TM._compute_metrics(states, {})
+        # 读了条目的单只进左边；根因跨面但没有读到条目的单进右边
+        self.assertEqual(m["cross_domain_sessions"], 1)
+        self.assertEqual(m["cross_domain_unlinked"], 2)
+        self.assertTrue(any("root_cause_domain" in b for b in detail["record_bad"]))
+
+
+class CrossDomainLookupTest(unittest.TestCase):
+    """跨面读取不属于先验引用：不进 reference 的引用次数 / 三态 / 消费点 / ref 表。
+
+    同一单里放一条普通先验引用作对照——只断言「没有数据」的测试在实现整体失效时也会通过。
+    """
+
+    def test_cross_domain_lookup_is_not_a_reference_hit(self):
+        state = {
+            "session_id": "x1", "status": "resolved",
+            "trace": [
+                {"action": "triage", "routed": ["inference/vllm-ascend"],
+                 "category": "interrupt"},
+                {"action": "hit", "case": "CASE-A"},
+                {"action": "reference_lookup", "ref_id": "REF-NORMAL",
+                 "outcome": "hit", "purpose": "fix"},
+                {"action": "reference_lookup", "ref_id": "hw-drvfw-mismatch",
+                 "outcome": "hit", "purpose": "cross_domain"},
+            ],
+        }
+        m, detail = TM._compute_metrics([state], {})
+        self.assertEqual(m["reference"], {"hits": 1, "refs": 1})
+        self.assertEqual(m["reference_detail"], {"REF-NORMAL": {"hits": 1, "resolved": 1}})
+        self.assertEqual(m["reference_purposes"], {"fix": 1})
+        self.assertEqual(detail["ref_hits"], {"REF-NORMAL": 1})
+
+    def test_cross_domain_outcome_and_purpose_still_checked(self):
+        """跳过的只是统计，不是词表检查：写错的 outcome / purpose 仍要报违规。"""
+        state = {"session_id": "x2", "trace": [
+            {"action": "reference_lookup", "ref_id": "hw-a",
+             "purpose": "cross_domain", "outcome": "used"},
+            {"action": "reference_lookup", "ref_id": "hw-b",
+             "purpose": "Cross_Domain", "outcome": "hit"},
+        ]}
+        m, detail = TM._compute_metrics([state], {})
+        # outcome 写错的 cross_domain 仍然跳过；purpose 写错的不是 cross_domain，按普通引用计入
+        self.assertEqual(m["reference"], {"hits": 1, "refs": 1})
+        self.assertTrue(any("used" in b for b in detail["outcome_bad"]))
+        self.assertTrue(any("Cross_Domain" in b for b in detail["purpose_bad"]))
 
 
 if __name__ == "__main__":

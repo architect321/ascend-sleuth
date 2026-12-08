@@ -83,7 +83,7 @@ python -c "import anydoc,sys; print(anydoc.to_markdown(sys.argv[1]))" <file>
 
 1. **提取**：从输入中抽出——
    - 症状、执行的命令和输出、排除的假设、root cause、fix
-   - **级联噪声**：文档中标注了“次级现象”“不需要单独分析”“误导”的症状——提取为 case 的忽略项（diagnosis 里加一条“忽略 X 级联报错，都是根因后的 noise”）。昇腾调试里极常见——一个根因级联出几十条 secondary error
+   - **级联噪声**：文档中标注了「次级现象」「不需要单独分析」「误导」的症状——提取为 case 的忽略项（diagnosis 里加一条「忽略 X 级联报错，都是根因后的 noise」）。昇腾调试里极常见——一个根因级联出几十条 secondary error
    - **code-patch 的 file:line**：如果 fix 涉及代码改动，提取精确的 file:line（如 `conn.py:31-41`）。code-patch 的 file:line = env-var fix 的 `export X=Y`——是 fix 的可执行部分
 2. **命名空间建议**（库内框架的目录兼作查索引的键；库外框架只是升格去向）：agent 检测或推断框架，给选项，人输入数字确认（约 5 秒）：
    ```
@@ -96,12 +96,16 @@ python -c "import anydoc,sys; print(anydoc.to_markdown(sys.argv[1]))" <file>
    - 对不上任何目录（库外框架）→ 选 `common/`
    - 草稿头记 `# 建议命名空间：<负载类型>/<框架>/<性质>/`；库外框架记它该去的路径，查索引仍用 `common/`
    - 主证据在设备面（`npu-smi` 健康/ECC/板卡、BMC/OS 设备日志、链路计数器）的问题走条目草案；框架栈里报设备错误码的仍落软件 case，用 `related_entries` 链接条目
+   - 根因在设备面、库里也有签名与样本齐的条目时，case 写 `related_entries: [<条目 id>]`
+   - 根因在设备面、本次证据有设备面签名与真实样本、库里没有可指条目时，按域包的条目契约产条目草案（case 与条目同一 PR）
+   - 只有「换件或升级后好了」而没有签名的，不产条目、也不写链接，根因写进 case（见 `sedimentation.md`）
    - 这里**不建目录**。开不开新目录由 groom 升格时判断，判据见 `/skill:knowledge-groom`
    - 命名空间第二段只放框架名。平台差异写 case 的 `platforms` 字段，不按平台、芯片型号或驱动版本开目录
    - 完全没涉及框架（纯硬件/CANN/驱动报错）→ 选项变为 `[1] common/`，人按回车
+   - `common/` 的边界判据：一条 case 的签名与 fix **依赖某个上层框架的特有概念或组件 → 归该框架 namespace；不依赖任何上层框架（换一个引擎结论不变）→ 归 `common/`**。现状承载四类（存量盘点，非穷尽；新形态按判据判，不按这份清单判）：宿主 OS 面（如 THP、IRQ、GC）、底座驱动/容器/固件、跨框架组件库语义（如 HCCL / Mooncake / HIXL 的环境变量与配置）、框架无关的数值与资源语义（如种子确定性、竞态、内存碎片）。id 用 `COMMON-` 前缀
    - 检测到多个框架 → 按置信度排序，第一项标 `(most likely)`
-   - 这个确认本身就是质量检查：人在 `mindspeed-llm` 和 `common` 间选，本质在自问“这问题是框架特有的还是通用的”
-   - **批量模式**（多个文件/目录输入时）：命名空间确认改为一次批量——agent 按检测到的框架分组报告（如“12 个 mindspeed-llm、5 个 verl、3 个 common”），人一次确认或调整。语义校验仍逐个跑，失败的标 `needs-structurer-review`。批量模式不逐个 30 秒确认，改成抽审。
+   - 这个确认本身就是质量检查：人在 `mindspeed-llm` 和 `common` 间选，本质在自问「这问题是框架特有的还是通用的」
+   - **批量模式**（多个文件/目录输入时）：命名空间确认改为一次批量——agent 按检测到的框架分组报告（如「12 个 mindspeed-llm、5 个 verl、3 个 common」），人一次确认或调整。语义校验仍逐个跑，失败的标 `needs-structurer-review`。批量模式不逐个 30 秒确认，改成抽审。
 3. **输出结构化 YAML 草稿 + postmortem.md**：
    - **postmortem 策略**：源是混乱对话/手工笔记 → 写完整 postmortem.md（提炼+结构化）；**源已经是结构化文档**（调查报告/issue/wiki）→ postmortem.md 只写指针（`# 原文见：<source-url/path>`），不重写。YAML case 草稿两种情况都照常产出。
    - 标 `investigation_quality: high | medium | low`——**人的调查质量判断**（五天详查 vs 随手记录），不是来源验证
@@ -114,14 +118,14 @@ python -c "import anydoc,sys; print(anydoc.to_markdown(sys.argv[1]))" <file>
      `detail` 记 issue/PR 号、文档路径或来源路径。无明确外部验证 → 不填 verification（如实：仅调查级）
    - **产出报告里写一行升格条件预判**（别让草稿静默积压）：来源 session 未结单且 `verification: investigation` → 明说「本单过不了 groom 的升格条件；出路三条：等结单 / 补强外部证据 / owner 双签」；已结单 → 写「可过」；强证据档但未结单 → 写「可过，但需 owner 双签」。groom 的升格条件见 `/skill:knowledge-groom`（自诊断来源默认须结单）。
    - **来源是上游 issue / PR 时，标 `upstream: [{repo, issue|pr, url}]`**（case 内字段，非注释）——它是外部对照自动查证（`python3 scripts/verify_upstream_outcomes.py`）的唯一分母：有锚点的 case 才靠上游状态自动确认「内容对不对」，没有锚点的客户侧现网问题只能等现场回报。`issue` 与 `pr` 二选一，`url` 写原址让人点开；**只写这条 case 的来源那个**，正文里顺带提到的同族 issue 不算锚点（写多个会让查证对上错的那一个）。它判断不了「现场是否解决」，那只有现场能给。
-   - 标 `novelty: new_pattern | variant | covered`（**pre-triage，对比现有 case 判定**）：用**命中 (namespace × category) 的读侧视图** `knowledge/_index/<ns>__<category>.list`（一行一条 case；category 未定或该视图不存在，回退 `<ns>.list`，如 `common` 没有 interrupt 视图；已知 namespace 时不读全库总表）按 symptoms/tags 定位候选，再全量读候选 case 本体比对 root_cause/fix——无重叠 → `new_pattern`；同主题不同形态 → `variant`（注明 `variant_of:<case-id>`）；已有 case 覆盖 → `covered`（注明 `covered_by:<case-id>`）。**给出证据**（如"同算子×同网络，增量=升级修复"），groom 复核该标签而非重判
+   - 标 `novelty: new_pattern | variant | covered`（**pre-triage，对比现有 case 判定**）：用**命中 (namespace × category) 的读侧视图** `knowledge/_index/<ns>__<category>.list`（一行一条 case；category 未定或该视图不存在，回退 `<ns>.list`；已知 namespace 时不读全库总表）按 symptoms/tags 定位候选，再全量读候选 case 本体比对 root_cause/fix——无重叠 → `new_pattern`；同主题不同形态 → `variant`（注明 `variant_of:<case-id>`）；已有 case 覆盖 → `covered`（注明 `covered_by:<case-id>`）。**给出证据**（如"同算子×同网络，增量=升级修复"），groom 复核该标签而非重判
    - 标 `category: interrupt | precision | performance` **三选一，无 other**（按症状判断——interrupt 是 hang/crash/OOM/启动失败、precision 是 NaN/数值发散/输出错误/乱码、performance 是吞吐/延迟）。分不进去 → 由人确认归入最接近的分类，不设 other
    - 标 `tags`（sub-type，如 `oom`、`kv-cache`、`precision.convergence`）
    - 根因定位到源码时（如 vllm-ascend 某文件某行），标 `source_ref: {repo, ref, file, line}`——`repo` 写 `org/repo` 且要能在 `source-catalog.d/` 解析到；`ref` 用触发版本对应的 commit/tag，`line` 可选。源码不落库，只记代码指针（诊断按需取该版本片段）
-   - **来源是诊断 session 时，标 `source_session: <session_id>`**（case 内字段，非注释）——它是反馈结算判定「自证」的唯一依据：来源 session 自己回报的 resolve 记 `self_resolved`、不计入 `resolved`（同一份证据不数两次）。不写这个字段，结算只能退回「计入 resolved」，等于让产地自证冒充独立命中。
-3.5. **triage 路由同步（知识增长自动补全路由）**：产出 case 草稿后，检查该 case 的 `symptoms` 关键词能否被路由正则（`triage-tree.yaml`，生成物）路由到正确性质。**路由分两层、加词只碰性质层**：侧（训练 / 推理）由工程师的事实确定，不写进症状词；性质层是 `triage-tree.d/<性质>.yaml`（一性质一文件：`10-interrupt.yaml` / `20-precision.yaml` / `30-performance.yaml`），**词表训推共用**——所以一个新词只写一次，两侧同时生效，也不必再判断"这是训练侧还是推理侧的说法"。**有合入后重建 job 的部署只改性质文件、不提交聚合**：聚合 `triage-tree.yaml` 由主干 job 重建。没有这个 job 的部署二选一：保留旧纪律（改完跑 `python3 scripts/rebuild_generated.py --check`，聚合随 PR 提交），或合入后由人在 main 上跑 `python3 scripts/rebuild_generated.py --sync`。门是覆盖检查：源里每条症状组都得在聚合里；新文件还要在 `00-protocol.md` 的 `sources:` 里登记，否则不会被拼进聚合；同性质两人并发由 union 自动两边都留；`route_check.py --wide-words` 会列出"同一形态被两个性质同时认领"的词，加词前扫一眼：
+   - **来源是诊断 session 时，标 `source_session: <session_id>`**（case 内字段，非注释）——结算语义（`self_resolved` 不计入 `resolved`、缺省回退与保守取舍）见 `docs/spec/case-schema.md` §3.2，此处不重复。
+3.5. **triage 路由同步（知识增长自动补全路由）**：产出 case 草稿后，检查该 case 的 `symptoms` 关键词能否被路由正则（`triage-tree.yaml`，生成物）路由到正确性质。改词只改性质层文件 `triage-tree.d/<性质>.yaml`（词表训推共用）；聚合机制、`merge=union` 与部署纪律（谁重建聚合、无重建 job 的部署怎么选）见 CLAUDE.md Tier 1 行与「生成物归主干」条，此处不重复。检查结果二选一：
    - 能 → 无需动作（路由已覆盖）；
-   - 不能（新形态 OOD，正则没识别）→ 在产出报告里给出**路由症状建议**（新正则追加到对应**性质文件**里该性质的 `symptoms`，如 "过度思考" → `20-precision.yaml`），随 case PR 一并提交（structure 部分，人审确认）——**triage 随知识入库增长，不靠手工补**；拿不准放哪个性质 → 建议标 `needs-review`，groom 定夺；**拿不准是不是某一侧的专属措辞**（`vllm serve` 这类只在推理侧成立的写法）→ 同样标 `needs-review`：写进共用词表不会报错，但会让另一侧的同性质 case 掉到别的性质或没命中。
+   - 不能（新形态 OOD，正则没识别）→ 在产出报告里给出**路由症状建议**（新正则追加到对应**性质文件**里该性质的 `symptoms`），随 case PR 一并提交（structure 部分，人审确认）——**triage 随知识入库增长，不靠手工补**；拿不准放哪个性质 → 建议标 `needs-review`，groom 定夺；**拿不准是不是某一侧的专属措辞**（`vllm serve` 这类只在推理侧成立的写法）→ 同样标 `needs-review`。加词前可跑 `route_check.py --wide-words`，列出"同一形态被两个性质同时认领"的词。
 4. **语义校验**（关键，区别于格式校验）：
    - **先跑结构校验的确定性工具**：`python3 scripts/verify_case_draft.py <草稿路径>`——它管机械可判的那一半（YAML 可解析、必需字段非空、`category`/`severity`/`fix_type` 取值合法、`ref_knowledge` 不悬挂且指向 active 词条、`quickly_check.expected` 的 regex 可编译且无空分支、`diagnosis` 无空步）。草稿在 inbox 期间没有任何门（CI 的 `build_index` 只在 case 进 `knowledge/` 后才解析它），所以这一步是它唯一的确定性检查点；也支持 `--all` 校全库。
    - regex 在输入附的真实日志片段上能否匹配
