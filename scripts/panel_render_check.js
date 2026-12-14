@@ -2766,7 +2766,7 @@ _MS._run_no_pipe = no_fallback`)
       // 指令形态：先验候选**不带 trace 路径当输入**——to-reference 没有"读 trace"这种输入模式，
       // 它的入口是内联内容 + 出处说明，所以摘要必须原样带上。
       expect('先验候选的指令走 to-reference，且把候选摘要当引子、trace 当出处',
-        /用 \/skill:to-reference 沉淀一条 reference：/.test(ascSrc) && /来源：traces\//.test(ascSrc))
+        /用 \/to-reference 沉淀一条 reference：/.test(ascSrc) && /来源：traces\//.test(ascSrc))
       // 误读的直接来源：引用计数（用了几次）贴在沉淀块正上方，读者读成"reference 也沉淀了"。
       expect('引用计数移出沉淀区（改挂轨迹标题行，措辞点明"用了几次"）',
         !/本次诊断使用 reference/.test(ascSrc) && /'先验引用 ' \+ steps\.refCount \+ ' 次'/.test(ascSrc)
@@ -3429,18 +3429,25 @@ _MS._run_no_pipe = no_fallback`)
 
   // —— 契约：client 调的 RPC 必须与 host 声明的成对（跨版本混搭是"加载成功、点开报错"的经典坑）——
   {
-    const hostSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-host.js'), 'utf8')
+    // 知识库条目视图的调用方在整页（sleuth-console），同步页端点声明在 ev-panel：
+    // 成对性对两份 client 与两份 host 一起核，漏一边就会放过"点开分段才报错"的混搭。
+    const ascHostSrc0 = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-host.js'), 'utf8')
+    const evHostSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ev-panel/panel-host.js'), 'utf8')
+    const consoleSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/sleuth-console/console-client.js'), 'utf8')
+    const evClientSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ev-panel/panel-client.js'), 'utf8')
+    const hostSrc = ascHostSrc0 + '\n' + evHostSrc
+    const clientAll = ascSrc + '\n' + consoleSrc + '\n' + evClientSrc
     const names = []
     const re = /host\.call\(\s*'([^']+)'/g
     let m
-    while ((m = re.exec(ascSrc)) !== null) if (names.indexOf(m[1]) < 0) names.push(m[1])
+    while ((m = re.exec(clientAll)) !== null) if (names.indexOf(m[1]) < 0) names.push(m[1])
     expect('client 调用了 ' + names.length + ' 个 RPC', names.length >= 5)
     const missing = names.filter(n => hostSrc.indexOf("'" + n + "'") < 0)
     expect('每个 client RPC 都有 host 声明', missing.length === 0, '缺: ' + missing.join(','))
     const handled = []
     const re2 = /harness\.handle\(\s*'([^']+)'/g
     while ((m = re2.exec(hostSrc)) !== null) if (handled.indexOf(m[1]) < 0) handled.push(m[1])
-    const unused = handled.filter(n => ascSrc.indexOf("'" + n + "'") < 0)
+    const unused = handled.filter(n => clientAll.indexOf("'" + n + "'") < 0)
     expect('host 没有 client 不用的 RPC', unused.length === 0, '未用: ' + unused.join(','))
   }
 
@@ -4261,8 +4268,10 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
       const upText = treeText(tree)
       expect('查上游的指令带 --case 与具体 case id',
         /scripts\/verify_upstream_outcomes\.py --case VLLM-ASC-10834/.test(upText), upText.slice(0, 400))
-      expect('查上游指令里没有 --apply（写回案例走 PR，不在诊断面板）',
-        !/--apply/.test(upText), upText.slice(0, 400))
+      expect('复核指令用 --field review --review-note 落盘',
+        /--field review --by agent/.test(ascSrc) && /--review-note/.test(ascSrc), ascSrc.slice(0, 200))
+      expect('查上游指令不写 --apply，写回前要人确认',
+        !/--apply/.test(upText) && /我确认后再走写回 PR/.test(upText), upText.slice(0, 400))
 
       // 批量入口：一次查这几单，一条指令（不是每单一条）。
       const btnBatch = findByText('批量查这 1 条案例的上游')
@@ -4271,11 +4280,11 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
       const batchText = treeText(tree)
       expect('批量查证指令一次带上名单里的 case id',
         /--case VLLM-ASC-10834/.test(batchText), batchText.slice(0, 400))
-      expect('批量指令声明分桶口径与「open 不构成证据」',
-        /分桶汇总/.test(batchText) && /不构成证据/.test(batchText), batchText.slice(0, 400))
+      expect('批量指令把分桶口径指向 skill',
+        /resume-diagnosis\/SKILL\.md/.test(batchText) && /只查上游/.test(batchText), batchText.slice(0, 400))
       // 判据只压在**命令本身**上：指令里那句「不要 --apply」是显式护栏，不能当违规。
-      expect('批量指令里的命令部分是 dry-run（护栏那句「不要 --apply」除外）',
-        !/verify_upstream_outcomes\.py[^｜]*--apply/.test(batchText), batchText.slice(0, 400))
+      expect('批量指令里的命令是 dry-run，不写 --apply',
+        !/verify_upstream_outcomes\.py[^\n]*--apply/.test(batchText) && /--dry-run/.test(batchText), batchText.slice(0, 400))
       // 投影读不到时，"等上游"这一屏不能照样说"没有在等上游的单"——空列表不是结论。
       // 这条按源码判：真实渲染要先让 host 返回 stateError 再点 chip，而空态文案只有一条分支，
       // 源码这一处是它唯一的入口。
@@ -4337,7 +4346,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
       expect('host 的会话列表带沉淀状态（列表才能筛待沉淀 / 待升格）',
         /sedimented: readSedimented\(doc\)/.test(hostSrc))
       expect('待沉淀可一次生成批量 to-postmortem 命令',
-        /用 \/skill:to-postmortem 批量沉淀这些 session：/.test(ascSrc))
+        /用 \/to-postmortem 批量沉淀这些 session：/.test(ascSrc))
       expect('旧的批量收尾命令已移除（避免第二套收尾文案与第二套写法）',
         !/批量闭环以下/.test(ascSrc) && !/批量标已解决/.test(ascSrc))
     }
@@ -4607,11 +4616,13 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
       const d = driveHost(ascHostSrc, NO_SVC)
       const needFsRpcs = ['ascend-traces-list', 'ascend-traces-detail', 'ascend-update-sedimented',
         'ascend-trace-transition',
-        'ascend-metrics-load', 'ascend-read-report', 'ascend-kb-health', 'ascend-process-health', 'ascend-session-marks']
+        'ascend-metrics-load', 'ascend-read-report', 'ascend-kb-health', 'ascend-process-health', 'ascend-session-marks',
+        'ascend-kb-entries-list', 'ascend-kb-entry-detail', 'ascend-kb-recent-cases',
+        'ascend-ref-list', 'ascend-ref-detail']
       const noFsRpcs = ['ascend-open-evidence', 'ascend-metrics-verdict', 'ascend-export-trace',
         'ascend-rebuild-local']
-      expect('ascend-panel：fs 缺失时仍注册全部 15 个 RPC（含状态转移与侧栏待回报标记）',
-        Object.keys(d.regs).length === 15, Object.keys(d.regs).join(','))
+      expect('ascend-panel：fs 缺失时仍注册全部 20 个 RPC（含状态转移与侧栏待回报标记）',
+        Object.keys(d.regs).length === 20, Object.keys(d.regs).join(','))
       expect('ascend-panel：返回可用的 disposer', typeof d.disposer === 'function')
       expect('ascend-panel：导出交接包的 RPC 已注册（fs 缺失不影响它）', !!d.regs['ascend-export-trace'])
       for (const rpc of needFsRpcs) {
@@ -4626,7 +4637,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
           !(r && r.ok === false && /需要 fs 服务/.test(r.error)), String(r && r.error).slice(0, 110))
       }
       const guarded = (ascHostSrc.match(/if \(!fs\) return needFs\(\)/g) || []).length
-      expect('ascend-panel：恰好 11 个 handler 带 fs 守卫（放错位置即被这条抓住）', guarded === 11, 'guarded=' + guarded)
+      expect('ascend-panel：恰好 16 个 handler 带 fs 守卫（放错位置即被这条抓住）', guarded === 16, 'guarded=' + guarded)
       // 状态写入口的两条硬要求：没有内容指纹就拒绝（否则 CAS 退化成按状态比较），
       // 写子进程必须显式 workspace-write + 主检出 root（否则沙箱把写拒成一句 EPERM）。
       expect('状态写入口：缺内容指纹时 host 直接拒绝', /缺内容指纹/.test(ascHostSrc) && /--expect-sha256/.test(ascHostSrc))
