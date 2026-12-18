@@ -522,6 +522,10 @@ const LAYERS_BASE = {
     { id: 'up-1', at: '2026-08-12', what: 'PR #13831 合入，修 dspark_proposer.py', source: 'commit', ref: '#13831' },
     { id: 'up-2', at: '2026-10-13T11:58:14+08:00', what: '维护者给出根因与修复版本', source: 'maintainer', ref: '#13976' },
   ],
+  evidenceStatus: {
+    ['traces/evidence/' + ID + '/crash.log']: 'ok',
+    ['traces/evidence/' + ID + '/evidence.txt']: 'ok',
+  },
   revisionsTotal: 1,
   revisions: [
     {
@@ -898,6 +902,9 @@ async function mount(mode, options) {
   const rpcCalls = []
   const drafts = []
   const openedSessions = []
+  const openedResources = []
+  const openedResourceOptions = []
+  const fetchCalls = []
   // 「去同步」要切到的整页面板；没有 layout 服务的降级路径由 opts.noLayout 覆盖。
   const selectedPanels = []
   // 进度端点的调用序号与 check-all 的挂起门：用例要验「主 RPC 还没回来时轮询已能拿到行」。
@@ -918,6 +925,16 @@ async function mount(mode, options) {
     }
     mark(payload.recent && payload.recent[0])
     ;(payload.all || []).forEach(mark)
+  }
+  // 报告状态等 extra 字段的统一覆盖入口，避免每种状态都加一个 mode。
+  if (opts.rowExtra) {
+    const patch = (item) => {
+      if (!item) return
+      item.extra = Object.assign({}, item.extra, opts.rowExtra)
+    }
+    patch(payload.bound)
+    ;(payload.recent || []).forEach(patch)
+    ;(payload.all || []).forEach(patch)
   }
   if (opts.noDirectWrite) {
     payload.hostWrites = []
@@ -964,6 +981,13 @@ async function mount(mode, options) {
       selectedPanels.push(String(id))
     },
   }
+  // 宿主右侧栏服务：打开报告走 sidebarRight.openResource(address)（opt-in，默认缺席走回退宽视图）。
+  const sidebarRightHost = {
+    openResource(address, options) {
+      openedResources.push(String(address))
+      openedResourceOptions.push(options === undefined ? null : options)
+    },
+  }
   const deferredInjects = []
   // apply 里登记的清理（插件级），t.dispose() 时反向跑一遍：知识库复查/标签轮询是 module 级的，
   // 只能从这里清，否则会挂住测试进程。
@@ -975,7 +999,13 @@ async function mount(mode, options) {
       return cleanup
     },
     inject(deps, callback) {
-      if (!Array.isArray(deps) || deps.indexOf('layout') < 0) return
+      if (!Array.isArray(deps)) return
+      if (deps.indexOf('sidebarRight') >= 0) {
+        if (!opts.sidebarRight) return
+        callback({ get(name) { return name === 'sidebarRight' ? sidebarRightHost : undefined } })
+        return
+      }
+      if (deps.indexOf('layout') < 0) return
       if (opts.noLayout) return
       const fire = () => callback({
         get(name) {
@@ -1028,6 +1058,11 @@ async function mount(mode, options) {
                 if (opts.reportError) return { ok: true, value: { ok: false, code: 'E_NOT_FOUND', message: '这单还没有人读报告' } }
                 return { ok: true, value: { ok: true, text: opts.reportText || '# 诊断报告\n根因：vendor TopKV2 kernel 崩溃', file: 'traces/' + ID + '.report.md', bytes: 100 } }
               }
+              if (endpoint === 'copilot-evidence') {
+                if (typeof opts.evidenceFor === 'function') return { ok: true, value: opts.evidenceFor(args) }
+                const filePath = String((args && args.path) || '')
+                return { ok: true, value: { ok: true, exists: true, kind: 'text', absPath: '/repo/' + filePath } }
+              }
               if (endpoint === 'copilot-sediment') {
                 if (opts.sedimentError) return { ok: true, value: { ok: false, code: 'E_OUTPUT', message: '沉淀脚本没有产出 JSON' } }
                 return { ok: true, value: opts.sediment || SEDIMENT }
@@ -1070,6 +1105,7 @@ async function mount(mode, options) {
         }
       }
       if (name === 'slots') return slots
+      if (name === 'sidebarRight') return opts.sidebarRight ? sidebarRightHost : undefined
       // 探针路径：服务在时直接拿得到；noLayout / layoutScopeMissing / layoutDeferred 都先拿不到。
       if (name === 'layout') {
         return opts.noLayout || opts.layoutScopeMissing || opts.layoutDeferred ? undefined : layoutHost
@@ -1083,6 +1119,16 @@ async function mount(mode, options) {
   }
 
   moduleDefs.length = 0
+  // 重试按钮走 trace-offload 的本地 HTTP 端点；Node 的 fetch 不认相对 URL，这里给个替身。
+  globalThis.fetch = async (url, options) => {
+    const call = { url: String(url), options: options || {} }
+    fetchCalls.push(call)
+    if (String(url).indexOf('/trace-offload/api/report-retry') >= 0) {
+      const result = typeof opts.reportRetryResult === 'function' ? opts.reportRetryResult(call) : { ok: true, queued: true }
+      return { ok: true, status: 200, json: async () => result }
+    }
+    return { ok: false, status: 404, json: async () => ({ error: 'not found' }) }
+  }
   // 对照旧版 client（SCP_CLIENT_URL 指向）时，Node 会按文件路径缓存 ESM，query 救不了；
   // 每次复制成唯一临时文件，保证每个 mount 都真执行一遍模块顶层。
   let importSrc = CLIENT_URL
@@ -1129,6 +1175,9 @@ async function mount(mode, options) {
     rpcCalls,
     drafts,
     openedSessions,
+    openedResources,
+    openedResourceOptions,
+    fetchCalls,
     selectedPanels,
     async settle() {
       return inspect(await renderer.rerender())
@@ -1506,7 +1555,14 @@ process.stdout.write('诊断状态条 · 渲染冒烟\n')
   const reportCall = t.rpcCalls.filter((call) => call.endpoint === 'copilot-report').pop()
   expect('报告：带 traceFile 兜底（session_id 与文件名不一致时按文件读）',
     !!reportCall && reportCall.args.traceFile === ID + '.yaml', JSON.stringify(reportCall && reportCall.args))
-  click(findButton(withReport, '撤销上次收尾'))
+  // 没有 sidebarRight（默认替身）时走回退宽视图：报告在宽弹层里，关掉后回到工作台。
+  expect('报告：回退宽视图带关闭按钮', !!findAria(withReport, '关闭诊断工作台'))
+  click(findAria(withReport, '关闭诊断工作台'))
+  const afterViewer = await t.settle()
+  expect('报告：关闭宽视图后回到状态条', !!findToolbar(afterViewer))
+  click(findToolbar(afterViewer))
+  const reopened = await t.settle()
+  click(findButton(reopened, '撤销上次收尾'))
   await t.settle()
   const undo = t.lastTransition()
   expect('撤销：发 reopen 请求', undo && undo.kind === 'reopen', JSON.stringify(undo))
@@ -1663,8 +1719,11 @@ process.stdout.write('诊断状态条 · 渲染冒烟\n')
   expect('现场：来源片', byClass(view, 'scp-it-src').length >= 3, String(byClass(view, 'scp-it-src').length))
   expect('现场：证据文件名:行', view.text.includes('crash.log:17'))
   expect('现场：被修订条目加「已更正」', view.text.includes('已更正'))
-  click(findButton(view, 'crash.log:17'))
-  expect('现场：证据文件名:行可复制', copied[copied.length - 1].includes('/crash.log:17'), copied[copied.length - 1])
+  const copyBtn = byClass(view, 'scp-evidence-copy')[0]
+  expect('现场：证据片旁有常驻复制图标', !!copyBtn && String(copyBtn.props.title) === '复制路径', JSON.stringify(copyBtn && copyBtn.props))
+  click(copyBtn)
+  expect('现场：点复制图标复制 路径:行号', copied[copied.length - 1].includes('/crash.log:17'), copied[copied.length - 1])
+  expect('现场：主证据片悬停写「在右侧打开」', String((findButton(view, 'crash.log:17') || { props: {} }).props.title).startsWith('在右侧打开 traces/evidence/'), String((findButton(view, 'crash.log:17') || { props: {} }).props.title))
   expect('过程：默认收起（节点不在）', !view.text.includes('WorkerProc hit an exception.') && !!findButton(view, '展开过程'))
   expect('过程：段头给条数与时钟不一致', view.text.includes('2 条') && view.text.includes('日志时间与墙钟不一致'))
   expect('过程：收起时给窗口', view.text.includes('窗口 2026-09-08T15:20:00+08:00 – 2026-09-08T15:29:00+08:00'))
@@ -5069,6 +5128,308 @@ function clickWith(node, extra) {
   }
 }
 
+// ── 状态条与工作台的报告状态（#820）────────────────────────────────────
+{
+  const cases = [
+    { rs: 'running', text: '报告生成中' },
+    { rs: 'ok', basis: 'v3', seq: 3, text: '报告依据 v3' },
+    { rs: 'stale', basis: 'v3', seq: 3, newer: 2, text: '报告依据 v3 · 之后新增 2 条' },
+    { rs: 'failed', err: 'model unavailable', text: '报告生成失败：model unavailable' },
+  ]
+  for (const c of cases) {
+    const t = await mount('recent', {
+      rowExtra: {
+        reportMode: 'full', reportStatus: c.rs,
+        reportBasisVersion: c.basis || '', reportBasisSeq: c.seq ?? null,
+        reportNewRecords: c.newer || 0, reportError: c.err || '',
+      },
+    })
+    const view = t.view()
+    expect('报告状态条展开：' + c.rs, view.text.includes(c.text), view.text.slice(-400))
+  }
+  for (const extra of [
+    { reportMode: 'off', reportStatus: '' },
+    { reportMode: '', reportStatus: 'running' },
+  ]) {
+    const t = await mount('recent', { rowExtra: extra })
+    expect('报告状态条：轻量档与手工 trace 不显示 ' + JSON.stringify(extra),
+      !t.view().text.includes('报告生成中'), t.view().text.slice(-300))
+  }
+  const t = await mount('recent', { rowExtra: { reportMode: 'full', reportStatus: 'running' } })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  const pal = byClass(view, 'scp-pal')[0]
+  expect('工作台详情：报告生成中', !!pal && nodeText(pal).includes('报告生成中'), view.text.slice(-500))
+  const failed = await mount('recent', {
+    rowExtra: { reportMode: 'full', reportStatus: 'failed', reportError: 'model unavailable' },
+  })
+  click(findToolbar(failed.view()))
+  const failedView = await failed.settle()
+  const failedPal = byClass(failedView, 'scp-pal')[0]
+  expect('工作台详情：报告生成失败与原因',
+    !!failedPal && nodeText(failedPal).includes('报告生成失败：model unavailable'), failedView.text.slice(-500))
+}
+
+// ── 报告直达入口（#826）：独立报告行、宿主侧栏、回退宽视图与重试 ──────────
+{
+  const okExtra = {
+    reportMode: 'full', reportStatus: 'ok', reportBasisVersion: 'v3', reportBasisSeq: 3,
+    reportFile: 'traces/' + ID + '.report.md',
+  }
+  const t = await mount('recent', { rowExtra: okExtra, sidebarRight: true })
+  const view = t.view()
+  const rows = byClass(view, 'scp-dock-report')
+  expect('报告入口：单独一行', rows.length === 1, view.text.slice(-400))
+  const chips = byClass(view, 'scp-chips')[0]
+  expect('报告入口：不再占状态 chip 位', !chips || !nodeText(chips).includes('报告依据'), chips ? nodeText(chips) : '')
+  const open = findButton(view, '打开报告 ›')
+  expect('报告入口：有「打开报告」按钮', !!open)
+  expect('报告入口：有侧栏时不带回退提示', !String((open && open.props.title) || '').includes('宿主未提供'), String(open && open.props.title))
+  expect('报告入口：按钮不带 scp-btn 类（避免全局 hover 覆盖成白底白字）',
+    String(open && open.props.className) === 'scp-dock-report-open', String(open && open.props.className))
+  const rootNode = view.nodes.find((node) => node.props && node.props['data-version'])
+  expect('报告入口：根节点不挂版本 title（按钮不再继承「诊断状态条」提示）',
+    !!rootNode && !rootNode.props.title, String(rootNode && rootNode.props.title))
+  expect('报告行：收紧为一行内联，不再有卡片外框与底色',
+    !cssRule('.scp-dock-report').includes('border-radius')
+      && !cssRule('.scp-dock-report').includes('background:')
+      && cssRule('.scp-dock-report').includes('padding:5px 2px 0'),
+    cssRule('.scp-dock-report'))
+  expect('报告行：按钮 hover 保留 accent 字色并换成 accent 轻底',
+    cssRule('.scp-dock-report-open:hover:not(:disabled)').includes('background:')
+      && cssRule('.scp-dock-report-open:hover:not(:disabled)').includes('color:var(--scp-accent)'),
+    cssRule('.scp-dock-report-open:hover:not(:disabled)'))
+  click(open)
+  await t.settle()
+  expect('报告入口：走 sidebarRight.openResource', t.openedResources.length === 1, JSON.stringify(t.openedResources))
+  expect('报告入口：给宿主的是 dsh-resource 文件地址',
+    t.openedResources[0] === 'dsh-resource://file/session/sess-1//repo/traces/' + ID + '.report.md', t.openedResources[0])
+  expect('报告入口：有侧栏时不发 copilot-report RPC', t.rpcCalls.filter((c) => c.endpoint === 'copilot-report').length === 0)
+}
+{
+  // 宿主没有 sidebarRight：回退面板内宽视图 + 复制路径，tooltip 说明原因。
+  const t = await mount('recent', {
+    rowExtra: {
+      reportMode: 'full', reportStatus: 'ok', reportBasisVersion: 'v3', reportBasisSeq: 3,
+      reportFile: 'traces/' + ID + '.report.md',
+    },
+  })
+  const view = t.view()
+  const open = findButton(view, '打开报告 ›')
+  expect('报告回退：入口 tooltip 说明宿主无打开接口',
+    !!open && String(open.props.title).includes('宿主未提供直接打开文件的接口'), String(open && open.props.title))
+  click(open)
+  const fallback = await t.settle()
+  expect('报告回退：宽视图展示报告', fallback.text.includes('根因：vendor TopKV2 kernel 崩溃'), fallback.text.slice(-400))
+  const copyPath = findButton(fallback, '复制路径')
+  expect('报告回退：有复制路径按钮', !!copyPath)
+  click(copyPath)
+  await t.settle()
+  expect('报告回退：复制的是报告路径', copied[copied.length - 1] === 'traces/' + ID + '.report.md', copied[copied.length - 1])
+}
+{
+  const t = await mount('recent', {
+    rowExtra: {
+      reportMode: 'full', reportStatus: 'stale', reportBasisVersion: 'v3', reportBasisSeq: 3,
+      reportNewRecords: 2, reportFile: 'traces/' + ID + '.report.md',
+    },
+  })
+  const view = t.view()
+  expect('报告入口：stale 在同一行标出新增', view.text.includes('报告依据 v3 · 之后新增 2 条'), view.text.slice(-300))
+  expect('报告入口：stale 也能打开', !!findButton(view, '打开报告 ›'))
+}
+{
+  const t = await mount('recent', { rowExtra: { reportMode: 'full', reportStatus: 'running' } })
+  const view = t.view()
+  expect('报告入口：生成中在独立行', byClass(view, 'scp-dock-report').length === 1 && view.text.includes('报告生成中'))
+  expect('报告入口：生成中不给打开/重试按钮', !findButton(view, '打开报告 ›') && !findButton(view, '重试'))
+}
+{
+  const t = await mount('recent', { rowExtra: { reportMode: 'full', reportStatus: 'failed', reportError: 'model unavailable' } })
+  const view = t.view()
+  expect('报告入口：失败显示原因', view.text.includes('报告生成失败：model unavailable'), view.text.slice(-300))
+  const retry = findButton(view, '重试')
+  expect('报告入口：失败给重试按钮', !!retry)
+  click(retry)
+  await t.settle()
+  const fetchCall = t.fetchCalls.filter((c) => c.url.indexOf('/trace-offload/api/report-retry') >= 0).pop()
+  expect('报告入口：重试调用 trace-offload 端点', !!fetchCall && fetchCall.options.method === 'POST', JSON.stringify(t.fetchCalls))
+  expect('报告入口：重试带当前会话 id', !!fetchCall && JSON.parse(fetchCall.options.body).sessionId === 'sess-1', fetchCall && fetchCall.options.body)
+  const after = await t.settle()
+  expect('报告入口：重试后提示已排队', after.text.includes('已重新排队生成报告'), after.text.slice(-300))
+}
+{
+  // 入口统一：工作台的「看报告」也走同一个 sidebarRight 动作并收起工作台。
+  const t = await mount('closed', { sidebarRight: true })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  const topReport = view.nodes.find((node) => node.type === 'button'
+    && String((node.props && node.props.className) || '').split(/\s+/).includes('scp-detail-report'))
+  expect('报告入口：详情顶部有「看报告」，不用滚到证据与沉淀',
+    !!topReport && nodeText(topReport) === '看报告', JSON.stringify(topReport && topReport.props))
+  expect('报告入口：顶部入口在证据与沉淀之前',
+    !!topReport && view.text.indexOf('看报告') < view.text.indexOf('证据与沉淀'), view.text.slice(0, 200))
+  expect('报告入口：顶部与证据段同名动作并存',
+    view.nodes.filter((node) => node.type === 'button' && nodeText(node) === '看报告').length === 2,
+    String(view.nodes.filter((node) => node.type === 'button' && nodeText(node) === '看报告').length))
+  click(findButton(view, '看报告'))
+  const after = await t.settle()
+  expect('报告入口统一：工作台「看报告」走 sidebarRight', t.openedResources.length === 1, JSON.stringify(t.openedResources))
+  expect('报告入口统一：打开后工作台收起', byClass(after, 'scp-pal').length === 0, after.text.slice(0, 120))
+  expect('报告入口统一：没有另开回退宽视图弹层', t.rpcCalls.filter((c) => c.endpoint === 'copilot-report').length === 0)
+}
+{
+  // 没有报告的单不在首屏给空「看报告」按钮，证据段仍交代状态。
+  const t = await mount('recent')
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  const topReport = view.nodes.find((node) => node.type === 'button'
+    && String((node.props && node.props.className) || '').split(/\s+/).includes('scp-detail-report'))
+  expect('报告入口：没有报告时详情顶部不给「看报告」', !topReport)
+  expect('报告入口：没有报告时证据段仍保留看报告状态', view.text.includes('证据与沉淀'))
+}
+
+// ── 证据在右侧栏打开：四个入口共用动作、复制回落、缺失预检 ──────────────────
+{
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const t = await mount('recent', { sidebarRight: true })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  const main = findButton(view, 'crash.log:17')
+  expect('证据打开：主片悬停写「在右侧打开」', !!main && String(main.props.title) === '在右侧打开 ' + evPath + ':17', String(main && main.props.title))
+  expect('证据打开：复制图标常驻在主片旁', byClass(view, 'scp-evidence-copy').length >= 1, String(byClass(view, 'scp-evidence-copy').length))
+  click(main)
+  const after = await t.settle()
+  const call = t.rpcCalls.filter((c) => c.endpoint === 'copilot-evidence').pop()
+  expect('证据打开：点击时向 Host 再查一次', !!call && call.args.path === evPath, JSON.stringify(call && call.args))
+  expect('证据打开：走 sidebarRight.openResource', t.openedResources.length === 1, JSON.stringify(t.openedResources))
+  expect('证据打开：给宿主的是会话文件地址', t.openedResources[0] === 'dsh-resource://file/session/sess-1//repo/' + evPath, t.openedResources[0])
+  expect('证据打开：行号走 params.line', !!t.openedResourceOptions[0] && t.openedResourceOptions[0].params && t.openedResourceOptions[0].params.line === 17, JSON.stringify(t.openedResourceOptions))
+  expect('证据打开：工作台收起', byClass(after, 'scp-pal').length === 0, after.text.slice(0, 120))
+  expect('证据打开：成功不闪复制提示', !after.text.includes('已复制路径'), after.text.slice(-200))
+}
+{
+  // 故障过程（日志）：展开后节点证据带行号打开。
+  const evPath = 'traces/evidence/' + ID + '/evidence.txt'
+  const t = await mount('recent', { sidebarRight: true })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  click(findButton(view, '展开过程'))
+  const opened = await t.settle()
+  click(findButton(opened, 'evidence.txt:17'))
+  await t.settle()
+  expect('证据打开：故障过程节点走 sidebarRight', t.openedResources.length === 1 && t.openedResources[0] === 'dsh-resource://file/session/sess-1//repo/' + evPath, JSON.stringify(t.openedResources))
+  expect('证据打开：故障过程带 line 参数', !!t.openedResourceOptions[0] && t.openedResourceOptions[0].params && t.openedResourceOptions[0].params.line === 17, JSON.stringify(t.openedResourceOptions))
+}
+{
+  // 上游与查证：files 证据不带行号打开。
+  const evPath = 'traces/evidence/' + ID + '/issue.txt'
+  const layersFor = (_args, layers) => Object.assign({}, layers, {
+    upstream: [
+      { id: 'up-1', at: '2026-08-12', what: 'PR #13831 合入，修 dspark_proposer.py', source: 'commit', ref: '#13831', evidence: { files: [evPath] } },
+    ],
+  })
+  const t = await mount('recent', { sidebarRight: true, layersFor })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  click(findButton(view, 'issue.txt'))
+  await t.settle()
+  expect('证据打开：上游证据走 sidebarRight', t.openedResources.length === 1 && t.openedResources[0] === 'dsh-resource://file/session/sess-1//repo/' + evPath, JSON.stringify(t.openedResources))
+  expect('证据打开：无行号的证据不传 params', t.openedResourceOptions[0] === null, JSON.stringify(t.openedResourceOptions))
+}
+{
+  // 「证据与沉淀」块：路径本身可点开，旁边保留复制图标。
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const t = await mount('recent', { sidebarRight: true })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  const rowButton = findButton(view, evPath)
+  expect('证据打开：证据与沉淀块的路径可点', !!rowButton && String(rowButton.props.className).includes('scp-evidence-open'), JSON.stringify(rowButton && rowButton.props))
+  click(rowButton)
+  const after = await t.settle()
+  expect('证据打开：证据块路径走 sidebarRight', t.openedResources.length === 1 && t.openedResources[0] === 'dsh-resource://file/session/sess-1//repo/' + evPath, JSON.stringify(t.openedResources))
+  expect('证据打开：证据块路径不带 params', t.openedResourceOptions[0] === null, JSON.stringify(t.openedResourceOptions))
+  expect('证据打开：证据块打开后工作台收起', byClass(after, 'scp-pal').length === 0)
+}
+{
+  // 加载时预检为缺失：证据片置灰、标「文件缺失」；点击再查一次仍缺失 → 复制路径 + 原因，面板不收。
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const layersFor = (_args, layers) => Object.assign({}, layers, { evidenceStatus: { [evPath]: 'missing' } })
+  const before = copied.length
+  const t = await mount('recent', {
+    sidebarRight: true,
+    layersFor,
+    evidenceFor: () => ({ ok: true, exists: false, reason: 'missing', kind: '' }),
+  })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  const main = findButton(view, 'crash.log:17')
+  expect('证据缺失：预检后主片标记缺失', !!main && main.props['data-missing'] === 'true' && String(main.props.title).includes('文件缺失'), JSON.stringify(main && main.props))
+  expect('证据缺失：旁边标「文件缺失」', view.text.includes('文件缺失'), view.text.slice(-400))
+  click(main)
+  const after = await t.settle()
+  expect('证据缺失：回落复制路径', copied.length === before + 1 && copied[copied.length - 1] === evPath + ':17', copied[copied.length - 1])
+  expect('证据缺失：提示写出原因', after.text.includes('已复制路径：文件不存在'), after.text.slice(-400))
+  expect('证据缺失：没有打开右侧栏', t.openedResources.length === 0, JSON.stringify(t.openedResources))
+  expect('证据缺失：回落时工作台保持打开', byClass(after, 'scp-pal').length === 1)
+}
+{
+  // 没有 sidebarRight：点击回落为复制路径并说明原因。
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const before = copied.length
+  const t = await mount('recent')
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  click(findButton(view, 'crash.log:17'))
+  const after = await t.settle()
+  expect('证据无侧栏：复制路径', copied.length === before + 1 && copied[copied.length - 1] === evPath + ':17', copied[copied.length - 1])
+  expect('证据无侧栏：提示说明没有右侧栏', after.text.includes('已复制路径：当前宿主没有右侧栏'), after.text.slice(-400))
+  expect('证据无侧栏：工作台保持打开', byClass(after, 'scp-pal').length === 1)
+}
+{
+  // 宿主预览不支持的类型：同样回落复制并说明原因。
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const before = copied.length
+  const t = await mount('recent', {
+    sidebarRight: true,
+    evidenceFor: () => ({ ok: true, exists: true, absPath: '/repo/' + evPath, kind: 'unsupported' }),
+  })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  click(findButton(view, 'crash.log:17'))
+  const after = await t.settle()
+  expect('证据不支持：没有打开右侧栏', t.openedResources.length === 0, JSON.stringify(t.openedResources))
+  expect('证据不支持：复制路径并说明原因', copied.length === before + 1 && copied[copied.length - 1] === evPath + ':17' && after.text.includes('已复制路径：这类文件不能在右侧栏预览'), after.text.slice(-400))
+}
+{
+  // 仓库外路径：点击回落复制并说明「路径不在仓库内」。
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const before = copied.length
+  const t = await mount('recent', {
+    sidebarRight: true,
+    evidenceFor: () => ({ ok: true, exists: false, reason: 'outside', kind: '' }),
+  })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  click(findButton(view, 'crash.log:17'))
+  const after = await t.settle()
+  expect('证据仓库外：没有打开右侧栏', t.openedResources.length === 0, JSON.stringify(t.openedResources))
+  expect('证据仓库外：复制路径并说明原因', copied.length === before + 1 && copied[copied.length - 1] === evPath + ':17' && after.text.includes('已复制路径：路径不在仓库内'), after.text.slice(-400))
+}
+{
+  // 复制图标：只复制 路径:行号，不发证据 RPC、不收工作台。
+  const evPath = 'traces/evidence/' + ID + '/crash.log'
+  const before = copied.length
+  const t = await mount('recent', { sidebarRight: true })
+  click(findToolbar(t.view()))
+  const view = await t.settle()
+  click(byClass(view, 'scp-evidence-copy')[0])
+  const after = await t.settle()
+  expect('证据复制：复制 路径:行号', copied.length === before + 1 && copied[copied.length - 1] === evPath + ':17', copied[copied.length - 1])
+  expect('证据复制：不触发打开', t.openedResources.length === 0 && t.rpcCalls.filter((c) => c.endpoint === 'copilot-evidence').length === 0)
+  expect('证据复制：工作台保持打开', byClass(after, 'scp-pal').length === 1)
+}
+
 // ── 截图导出（SCP_HTML_OUT=<目录> 时启用）────────────────────────────────
 // 把渲染树序列化成 HTML + 真实 CSS 落盘，供无头浏览器截图做前后对比。
 // SCP_CLIENT_URL 可指向旧版 client.js，导出「改前」的一面。
@@ -5132,6 +5493,23 @@ if (process.env.SCP_HTML_OUT) {
     },
     'dock-collapsed': async () => {
       const t = await mount('recent', { prefs: { dockCollapsed: true, paletteFilter: 'all', pins: {} } })
+      await t.settle()
+      return t
+    },
+    'dock-report': async () => {
+      const t = await mount('recent', {
+        rowExtra: {
+          reportMode: 'full', reportStatus: 'ok', reportBasisVersion: 'v341', reportBasisSeq: 341,
+          reportFile: 'traces/' + ID + '.report.md',
+        },
+        sidebarRight: true,
+      })
+      await t.settle()
+      return t
+    },
+    'workbench-report': async () => {
+      const t = await mount('closed', { sidebarRight: true })
+      click(findToolbar(t.view()))
       await t.settle()
       return t
     },

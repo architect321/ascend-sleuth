@@ -49,6 +49,7 @@
         const lastBump = React.useRef(0)
         const [query, setQuery] = React.useState('')
         const [hint, setHint] = React.useState('')
+        const [reportBusy, setReportBusy] = React.useState(false)
         const hintTimer = React.useRef(null)
         const inputRef = React.useRef(null)
         const rootRef = React.useRef(null)
@@ -504,7 +505,6 @@
           'data-version': PLUGIN_VERSION,
           role: 'region',
           'aria-label': tr('region'),
-          title: tr('region') + ' v' + PLUGIN_VERSION,
         }
 
         function renderHandle(title, meta, pending, kbTag, kbTagLabel) {
@@ -734,13 +734,60 @@
         const action = primaryFor(primary, bound)
         const chip = dockChip(primary, s.stale, (sample) => setSamplePop(sample))
         const sampleChip = dockSampleChip(primary, (sample) => setSamplePop(sample))
-        const chips = !chip ? (sampleChip ? [sampleChip] : [])
-          : (sampleChip && sampleChip.key !== chip.key ? [chip, sampleChip] : [chip])
+        const reportStatusChip = reportChipFor(primary)
+        const chips = (!chip ? (sampleChip ? [sampleChip] : [])
+          : (sampleChip && sampleChip.key !== chip.key ? [chip, sampleChip] : [chip]))
         const metaBits = []
         if (status && status.label) metaBits.push(status.label)
         if (extra.platform) metaBits.push(extra.platform)
         if (extra.framework) metaBits.push(extra.framework)
         if (extra.category) metaBits.push(CATEGORY_LABEL[extra.category] || extra.category)
+        const reportOpenTitle = reportSidebarAvailable() ? undefined : tr('report.openFallbackHint')
+        function openThisReport() {
+          if (!primary) return
+          const how = openReportForRow(primary)
+          if (how === 'sidebar') flash(tr('hint.reportOpen'))
+        }
+        async function retryThisReport() {
+          if (reportBusy) return
+          setReportBusy(true)
+          try {
+            const res = await retryReportForRow(primary)
+            if (res && res.ok) flash(tr('hint.reportRetrying'))
+            else flash(tr('report.retryFailed', { message: (res && res.message) || tr('none') }))
+          } catch (err) {
+            flash(tr('report.retryFailed', { message: String((err && err.message) || err) }))
+          } finally {
+            setReportBusy(false)
+            refresh(true)
+          }
+        }
+        const reportRow = (!collapsed && reportStatusChip) ? (() => {
+          const rs = String(extra.reportStatus || '')
+          const canOpen = rs === 'ok' || rs === 'stale'
+          const canRetry = rs === 'failed'
+          return h('div', {
+            className: 'scp-dock-report',
+            'data-tone': reportStatusChip.tone,
+            role: 'group',
+            'aria-label': tr('report.rowLabel'),
+          },
+            rs === 'running'
+              ? h('span', { className: 'scp-dock-report-spin', 'aria-hidden': 'true' })
+              : h('span', { className: 'scp-dock-report-icon', 'aria-hidden': 'true' }, IconDoc()),
+            h('span', { className: 'scp-dock-report-text', title: reportStatusChip.title || reportStatusChip.text }, reportStatusChip.text),
+            h('span', { className: 'scp-spacer' }),
+            canOpen ? h('button', {
+              type: 'button', className: 'scp-dock-report-open',
+              title: reportOpenTitle || undefined,
+              onClick: openThisReport,
+            }, tr('report.open')) : null,
+            canRetry ? h('button', {
+              type: 'button', className: 'scp-dock-report-open',
+              disabled: reportBusy,
+              onClick: retryThisReport,
+            }, reportBusy ? tr('report.retrying') : tr('report.retry')) : null)
+        })() : null
 
         const sedimentDrafts = (s.sediment.data && s.sediment.data.drafts) || []
         const sedDraft = sedimentDrafts.find((item) => item && item.source && item.source.sessionId === primary.sessionId) || null
@@ -889,7 +936,8 @@
             'data-flash': flashStep ? 'true' : 'false',
           }), renderHandle(
             caseTitle(primary),
-            (flashStep || stepsShort(extra)) + (s.stale ? ' · ' + tr('chip.stale') : ''),
+            [flashStep || stepsShort(extra), s.stale ? tr('chip.stale') : '', reportStatusChip ? reportStatusChip.text : '']
+              .filter(Boolean).join(' · '),
             isPending(primary),
             kbTagText,
             kbTagLabel))
@@ -954,6 +1002,7 @@
                 onClick: chip.onSelect,
                 style: chip.onSelect ? { cursor: 'pointer' } : undefined,
               }, chip.text))) : null),
+            reportRow,
             sedimentRow),
           samplePop ? h('div', {
             className: 'scp-menu scp-sample-pop', role: 'dialog',
@@ -979,4 +1028,3 @@
           hint ? h('div', { className: 'scp-hint' }, hint) : null)
       }
     }
-

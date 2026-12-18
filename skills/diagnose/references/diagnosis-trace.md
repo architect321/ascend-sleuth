@@ -123,6 +123,8 @@ user 事件无 `action`，不参与词表检查。**新增 action 时同步改 `
 - `report_file`：文件名（与 trace 同目录、同名不同后缀），面板据此提供"打开报告"入口。
   **只写文件名，别写 `traces/` 前缀或绝对路径**——面板统一在 `traces/` 下拼路径，写 `traces/<名>.md`
   会拼成 `traces/traces/<名>.md`（读与打开都对不上；面板现在会归一，但别依赖它兜底）；
+  注意这一写法只适用于手工 trace 的事件字段。外置模式的 `trace_note` 字段是另一条入口，只接受
+  `traces/<单文件名>.report.md`（带 `traces/` 前缀），其他写法会被剥离并记 `invalid_report_file` 缺口。
 - `sediment_candidates`：候选条数（内容见顶层字段，别在事件里重复正文）。
 
 **报告是活件**：报告后来被修订时（resume 续接、用户回报 fix 结果、新证据推翻原结论、沉淀动作发生），
@@ -237,7 +239,7 @@ sediment_candidates:
 **字段齐全不等于读得懂**：面板把顶层 `summary` 与逐事件的 `output`/`reason` 直接摊给读者。共用条目与必须保留的四类原值见同目录 `report-template.md` 的「行文规范」一节——同一 skill 内随 `references/` 一起分发，不依赖 `docs/`；完整判定标准、各面差异与核对配方另见 `docs/spec/writing-norms.md`（可选论证层）。
 
 - **解释本步的判断与动作**，相关事实用完整句子说明先后与因果，无关事项分段；不按分句拆行，不改变事件对应的真实步骤。
-- **`summary` 装什么**：按五块写，各一小段——现象（含读数）、排除链（排除了哪些候选或方向、为什么）、根因、处置（给了什么 fix 或下一步）、状态（等回报 / 已收尾 / 待更正）。没有的块跳过。面板这块的标签是「本次诊断摘要」，读者按摘要读，所以背景之外必须有结论。
+- **`summary` 装什么**：按五块写，各一小段——现象（含读数）、排除链（排除了哪些候选或方向、为什么）、根因、处置（给了什么 fix 或下一步）、状态（等回报 / 已收尾 / 待更正）。没有的块跳过。面板这块的标签是「本次诊断摘要」，读者按摘要读，所以背景之外必须有结论。外置模式（开启 Async Trace 后由插件后台写 trace）收尾的 `trace_note` 沿用同一口径：全路按五块写，合计不超过 600 字；第一句先写能单独读懂的问题与结论（状态条标题取这一句）；快路一句话即可；知道来源（工单、群、会话标识）时在开头写明。
 - **按内容分段**：`summary` 先写当前结论与未完成事项；`output` 写本步对用户意味着什么，不用检索条数代替结论。内部筛选细节放 `reason`。解释简称在本次判断中的作用，不按句数拆出额外事件；事件仍按真实步骤记录。
 - **拆段不删句**：拆段只改信息落在哪一行，不改信息有没有。原文里的 issue 号、`文件:行号`、命令、数字、报错原文一句不少；改完把原值清单逐条 grep 回来，缺一条就是改坏了。
 - **主语用具体对象、谓语用动词**。"指南里那句『已按此拓扑验证』出自只改文档的 PR" 读得懂；"验证措辞来自文档 PR" 读不懂（抽象名词当主语）。
@@ -248,6 +250,21 @@ sediment_candidates:
 
 trace 特有的一条：**读者没有会话上下文，也没读过报告**。所以字段要能独立读懂——首次出现的简称当场展开，`output`（给用户）与 `reason`（决策依据）分开写；证据原值（case/issue 编号、`文件:行号`、命令、数字、报错原文）照抄，不翻译。
 
+
+## 顶层 `cases_used`（用过哪些 case）
+
+收尾时写本单最终采用过的 case，每条 `{id, compat_state, used_fields}`。含 `match` 的命中 case 与只当线索的 `mismatch` / `unknown` case；只过了 `quickly_check` 被筛掉、没采用的候选不写。一单没用过就写 `[]`。
+
+```yaml
+cases_used:
+  - {id: VLLM-ASC-12957, compat_state: mismatch, used_fields: [symptoms, quickly_check, source_ref]}
+  - {id: MSLLM-EP-HANG-001, compat_state: match, used_fields: [quickly_check, diagnosis, root_cause, fix]}
+```
+
+- `compat_state`：`match` / `mismatch` / `unknown`，口径见 `steps/4-verify.md` 的版本门控——拿现场运行版本对 case 的 `compat`，缺值或读不懂都算 `unknown`，不把缺值当匹配。
+- `used_fields`：这次实际引用的 case 字段名，必填、非空；写 schema 原名（如 `quickly_check`、`symptoms`、`diagnosis`、`source_ref`、`root_cause`、`fix`）。`mismatch` / `unknown` 的条目只出现步骤 4 白名单里的字段，不出现 `fix`、`fix_on_mismatch`、`fix_type`。
+- 只当线索的 case 不算命中：不记 `hit`、不写 `active_case`，`feedback.case` 按未命中填 `pending-investigation`。在报告第 3 节（证据链）写 `case_fix_suppressed: <case-id>`（说明这条 case 的 fix 因版本门控被压住、未引用），不写进给工程师的修复正文；trace 里由本条目的 `compat_state` 体现，不另设字段。
+- 外置 trace 模式用 `trace_note` 的 `cases_used` 写，按 `id` 去重（后写覆盖先写）；手工 trace 直接写顶层。
 
 ## 顶层 `severity` 与 `fix_emitted`（收尾时各写一次）
 

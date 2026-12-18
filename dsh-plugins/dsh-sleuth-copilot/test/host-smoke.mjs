@@ -5,16 +5,36 @@
 // 它证明不了浏览器的会话 cookie 与页面渲染；证明的是：路由注册、取数链路、能力位、
 // 状态写入的真实参数与返回（写操作全部在系统临时目录里的 trace 副本上做，仓库不被改）。
 
-import { exec, execSync } from 'node:child_process'
+import { exec, execFile, execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
 const REPO = join(ROOT, '..', '..')
+// 临时检出夹具目录：POSIX 走符号链接省一次拷贝；Windows 上建符号链接需要开发者模式
+// 或管理员权限（无权限抛 EPERM），直接复制目录。也避开 rmSync(SANDBOX) 在 Windows 上
+// 顺着目录链接删进检出的风险（见 scripts/panel_render_check.js 的注释）。
+function placeFixtureDir(src, dst) {
+  if (process.platform === 'win32') {
+    cpSync(src, dst, { recursive: true })
+  } else {
+    symlinkSync(src, dst, 'dir')
+  }
+}
+
+// 收尾清理：Windows 上子进程/句柄可能稍后才释放，递归删除偶发 EPERM；重试几次仍失败时
+// 放弃删除（临时目录留给系统清理），不让收尾错误把通过的测试判成失败。
+function removeDirBestEffort(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } catch {
+    // 清理失败不影响断言结果。
+  }
+}
 const TRACE_ID = '2026-09-08-copilot-smoke'
 const TRACE_FILE = TRACE_ID + '.yaml'
 // 自带一份最小 trace：CI 与 worktree 里都没有 traces/（运行时件、gitignored），
@@ -169,14 +189,22 @@ const TRACE3_FIXTURE = [
   '',
 ].join('\n')
 
-// ── 临时检出：scripts / knowledge / trace-status.yaml 走符号链接，traces 用自带夹具 ──
+// ── 临时检出：scripts / knowledge 链接（Windows 复制），trace-status.yaml 复制，traces 用自带夹具 ──
 const SANDBOX = mkdtempSync(join(tmpdir(), 'scp-host-'))
 mkdirSync(join(SANDBOX, 'traces'))
-symlinkSync(join(REPO, 'scripts'), join(SANDBOX, 'scripts'), 'dir')
-symlinkSync(join(REPO, 'knowledge'), join(SANDBOX, 'knowledge'), 'dir')
+placeFixtureDir(join(REPO, 'scripts'), join(SANDBOX, 'scripts'))
+placeFixtureDir(join(REPO, 'knowledge'), join(SANDBOX, 'knowledge'))
 copyFileSync(join(REPO, 'trace-status.yaml'), join(SANDBOX, 'trace-status.yaml'))
 writeFileSync(join(SANDBOX, 'traces', TRACE_FILE), TRACE_FIXTURE, 'utf8')
 writeFileSync(join(SANDBOX, 'traces', 'alt-smoke.md'), '# 诊断报告\n根因：夹具里的 vendor TopKV2 kernel。\n', 'utf8')
+// 证据文件夹具：文本、图片与二进制各一份，另加仓库根的相对路径证据。
+const EVIDENCE_DIR = join(SANDBOX, 'traces', 'evidence', TRACE_ID)
+mkdirSync(EVIDENCE_DIR, { recursive: true })
+writeFileSync(join(EVIDENCE_DIR, 'crash.log'), 'line 1\nline 2\nline 3\n', 'utf8')
+writeFileSync(join(EVIDENCE_DIR, 'evidence.txt'), 'evidence line 1\n', 'utf8')
+writeFileSync(join(EVIDENCE_DIR, 'shot.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), 'binary')
+writeFileSync(join(EVIDENCE_DIR, 'blob.bin'), Buffer.from([0, 1, 2, 3, 255]))
+writeFileSync(join(SANDBOX, 'run.log'), 'root log\n', 'utf8')
 mkdirSync(join(SANDBOX, 'postmortems', 'inbox'), { recursive: true })
 // 沉淀队列要读 git（目标 commit / 知识库新鲜度）；临时检出建一个最小 commit。
 // 没有 git 的环境跳过沉淀端点断言，不把环境缺失算成代码失败。
@@ -192,7 +220,8 @@ try {
 } catch {
   hasGit = false
 }
-const TRACES = realpathSync(join(SANDBOX, 'traces'))
+// Windows 上 realpathSync 不解 8.3 短名，与 Python / 插件侧的长路径比对会不等；native 走系统接口。
+const TRACES = realpathSync.native(join(SANDBOX, 'traces'))
 
 // ── 知识库更新提醒的假检出 ──────────────────────────────────────────────────
 // 检测只认主检出里的 scripts/kb_sync.py：主检出判定按 `.git` 目录走，脚本内容被假 shell
@@ -207,21 +236,52 @@ process.env.DSH_SLEUTH_KB_ROOT = KB_REPO
 const KB_STATE = join(KB_REPO, '.local', 'kb-sync-notify.json')
 const KB_SETTINGS = join(KB_REPO, '.local', 'settings.json')
 
+// Windows 上 DSH 的 shell 是 PowerShell 5.1（插件 shq() 按它的单引号字面量规则拼命令）；
+// 测试的假 shell 不能走 child_process.exec 的默认 cmd.exe，否则单引号会被原样塞进参数。
+// 用 -EncodedCommand 避开命令行二次转义；stdout 固定 UTF-8 与 Python 的 PYTHONIOENCODING 对齐；
+// 末尾把原生命令的 $LASTEXITCODE 透传成 powershell.exe 的退出码，失败了才不会被当成 0。
+function windowsShellScript(command) {
+  return [
+    'try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}',
+    '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    String(command || ''),
+    '$ok = $?',
+    '$code = $LASTEXITCODE',
+    'if (-not $ok -and -not $code) { exit 1 }',
+    'if ($code) { exit $code }',
+    'exit 0',
+  ].join('\n')
+}
+
 function runCommand(spec) {
   return new Promise((resolve) => {
-    const child = exec(spec.command, {
+    const options = {
       cwd: spec.workdir,
       timeout: spec.timeoutMs || 30000,
       maxBuffer: 8 * 1024 * 1024,
       env: Object.assign({}, process.env, spec.env || {}),
-    }, (error, stdout, stderr) => {
+      windowsHide: true,
+    }
+    const done = (error, stdout, stderr) => {
       resolve({
         exitCode: error && typeof error.code === 'number' ? error.code : (error ? 1 : 0),
         timedOut: Boolean(error && error.killed),
         stdout: { text: stdout || '' },
         stderr: { text: stderr || '' },
       })
-    })
+    }
+    let child
+    if (process.platform === 'win32') {
+      const encoded = Buffer.from(windowsShellScript(spec.command), 'utf16le').toString('base64')
+      child = execFile(
+        'powershell.exe',
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        options,
+        done,
+      )
+    } else {
+      child = exec(spec.command, options, done)
+    }
     child.on('error', () => {
       resolve({ exitCode: 127, timedOut: false, stdout: { text: '' }, stderr: { text: 'exec failed' } })
     })
@@ -585,7 +645,7 @@ function resultCode(value) {
   return String(value.code || (value.error && value.error.code) || '')
 }
 
-const mod = await import(join(ROOT, 'lib', 'index.js'))
+const mod = await import(pathToFileURL(join(ROOT, 'lib', 'index.js')).href)
 if (mod.name !== 'dsh-sleuth-copilot') throw new Error('unexpected plugin name')
 
 process.stdout.write('诊断状态条 · Host 冒烟\n')
@@ -706,6 +766,9 @@ expect('时间线：上游条目与来源', timelineValue && Array.isArray(timel
   && timelineValue.upstream[0].ref === '#13831'
   && timelineValue.upstream[0].source === 'commit'
   && timelineValue.upstreamTotal === 1, JSON.stringify(timelineValue && timelineValue.upstream))
+expect('时间线：证据预检状态（存在）', timelineValue && timelineValue.evidenceStatus
+  && timelineValue.evidenceStatus['traces/evidence/' + TRACE_ID + '/crash.log'] === 'ok'
+  && timelineValue.evidenceStatus['traces/evidence/' + TRACE_ID + '/evidence.txt'] === 'ok', JSON.stringify(timelineValue && timelineValue.evidenceStatus))
 expect('时间线：修订 changes 与原因', timelineValue && Array.isArray(timelineValue.revisions)
   && timelineValue.revisions[0].kind === 'fact_corrected'
   && timelineValue.revisions[0].changes[0].before.includes('自动恢复')
@@ -717,6 +780,51 @@ const timelineBad = await request(rw, {
   payload: { cwd: SANDBOX, tracesDir: TRACES, traceFile: '../x.yaml' },
 }, '/sleuth-copilot/copilot-timeline')
 expect('时间线：非法文件名被拒', timelineBad.envelope.result.value.ok === false && timelineBad.envelope.result.value.code === 'E_SCHEMA')
+// 证据预检：缺失与仓库外分别给 missing / outside。
+writeFileSync(join(TRACES, 'evidence-precheck.yaml'), [
+  'session_id: "evidence-precheck"',
+  'summary: "证据预检夹具"',
+  'incident_timeline:',
+  '  - id: inc-1',
+  '    what: "证据原件缺失"',
+  '    source: log',
+  '    evidence:',
+  '      files: ["traces/evidence/missing/nope.log", "../outside.log"]',
+  'trace: []',
+  '',
+].join('\n'), 'utf8')
+const precheckRead = await request(rw, {
+  type: 'client-request', rpcId: 'timeline-precheck', method: 'copilot-timeline',
+  payload: { cwd: SANDBOX, tracesDir: TRACES, traceFile: 'evidence-precheck.yaml' },
+}, '/sleuth-copilot/copilot-timeline')
+const precheckStatus = precheckRead.envelope && precheckRead.envelope.result && precheckRead.envelope.result.value && precheckRead.envelope.result.value.evidenceStatus
+expect('时间线：证据预检状态（缺失 / 仓库外）', !!precheckStatus
+  && precheckStatus['traces/evidence/missing/nope.log'] === 'missing'
+  && precheckStatus['../outside.log'] === 'outside', JSON.stringify(precheckStatus))
+// 证据打开前检查：存在 / 缺失 / 仓库外 / 图片 / 不支持类型 / 仓库根相对路径。
+const evidenceRpc = async (path, id) => {
+  const res = await request(rw, {
+    type: 'client-request', rpcId: id, method: 'copilot-evidence',
+    payload: { cwd: SANDBOX, tracesDir: TRACES, path },
+  }, '/sleuth-copilot/copilot-evidence')
+  return res.envelope && res.envelope.result && res.envelope.result.value
+}
+const evText = await evidenceRpc('traces/evidence/' + TRACE_ID + '/crash.log', 'evidence-1')
+expect('证据检查：文本存在并给出绝对路径', evText && evText.ok === true && evText.exists === true
+  && evText.kind === 'text' && evText.absPath === realpathSync.native(join(EVIDENCE_DIR, 'crash.log')), JSON.stringify(evText))
+const evImage = await evidenceRpc('traces/evidence/' + TRACE_ID + '/shot.png', 'evidence-2')
+expect('证据检查：图片按 image 返回', evImage && evImage.exists === true && evImage.kind === 'image', JSON.stringify(evImage))
+const evBlob = await evidenceRpc('traces/evidence/' + TRACE_ID + '/blob.bin', 'evidence-3')
+expect('证据检查：二进制不可预览', evBlob && evBlob.exists === true && evBlob.kind === 'unsupported', JSON.stringify(evBlob))
+const evRoot = await evidenceRpc('run.log', 'evidence-4')
+expect('证据检查：仓库根相对路径', evRoot && evRoot.exists === true && evRoot.kind === 'text'
+  && evRoot.absPath === realpathSync.native(join(SANDBOX, 'run.log')), JSON.stringify(evRoot))
+const evMissing = await evidenceRpc('traces/evidence/' + TRACE_ID + '/nope.log', 'evidence-5')
+expect('证据检查：不存在的文件给 missing', evMissing && evMissing.exists === false && evMissing.reason === 'missing', JSON.stringify(evMissing))
+const evOutside = await evidenceRpc('../outside.log', 'evidence-6')
+expect('证据检查：仓库外相对路径给 outside', evOutside && evOutside.exists === false && evOutside.reason === 'outside', JSON.stringify(evOutside))
+const evAbs = await evidenceRpc('/etc/hosts', 'evidence-7')
+expect('证据检查：绝对路径给 outside', evAbs && evAbs.exists === false && evAbs.reason === 'outside', JSON.stringify(evAbs))
 // 详情按需取时只解析目标文件：目标坏了按 E_PARSE / E_LOAD 单给，兄弟文件坏了不参与解析。
 writeFileSync(join(TRACES, 'broken-target.yaml'), 'session_id: [unclosed\n', 'utf8')
 const brokenTarget = await request(rw, {
@@ -1145,9 +1253,21 @@ expect('报告：支持 traces/ 子目录', subReportValue && subReportValue.ok 
   && subReportValue.text.includes('子目录报告') && subReportValue.file === 'traces/exports/sub.report.md', JSON.stringify(subReportValue))
 const secretFile = join(SANDBOX, 'outside-secret.md')
 writeFileSync(secretFile, '不该被读到\n', 'utf8')
-symlinkSync(secretFile, join(TRACES, 'escape.md'))
+// Windows 上无开发者模式/管理员权限建不了文件符号链接，改用免管理员的目录 junction
+// 指向 traces/ 外的目录，同样验证 realpath 越界判据。
+let escapeReportFile
+if (process.platform !== 'win32') {
+  symlinkSync(secretFile, join(TRACES, 'escape.md'))
+  escapeReportFile = 'escape.md'
+} else {
+  const outsideDir = join(SANDBOX, 'outside-dir')
+  mkdirSync(outsideDir, { recursive: true })
+  writeFileSync(join(outsideDir, 'secret.md'), '不该被读到\n', 'utf8')
+  symlinkSync(outsideDir, join(TRACES, 'escape'), 'junction')
+  escapeReportFile = 'escape/secret.md'
+}
 const escapedReport = await readReport(rw, {
-  cwd: SANDBOX, tracesDir: TRACES, traceSessionId: TRACE_ID, reportFile: 'escape.md',
+  cwd: SANDBOX, tracesDir: TRACES, traceSessionId: TRACE_ID, reportFile: escapeReportFile,
 }, 'report-escape')
 const escapedValue = escapedReport.envelope.result.value
 expect('报告：符号链接越界被拒 E_SCHEMA', escapedValue && escapedValue.ok === false && escapedValue.code === 'E_SCHEMA', JSON.stringify(escapedValue))
@@ -1232,8 +1352,8 @@ writeFileSync(join(WT, '.git'), 'gitdir: ' + wtMeta + '\n')
 writeFileSync(join(wtMeta, 'commondir'), '../..\n')
 writeFileSync(join(wtMeta, 'gitdir'), join(WT, '.git') + '\n')
 writeFileSync(join(wtMeta, 'HEAD'), 'ref: refs/heads/main\n')
-symlinkSync(join(REPO, 'scripts'), join(WT, 'scripts'), 'dir')
-symlinkSync(join(REPO, 'knowledge'), join(WT, 'knowledge'), 'dir')
+placeFixtureDir(join(REPO, 'scripts'), join(WT, 'scripts'))
+placeFixtureDir(join(REPO, 'knowledge'), join(WT, 'knowledge'))
 copyFileSync(join(REPO, 'trace-status.yaml'), join(WT, 'trace-status.yaml'))
 const wtState = await request(rw, {
   type: 'client-request', rpcId: 'state-worktree', method: 'copilot-state',
@@ -1250,7 +1370,7 @@ const wtWrite = await transition(rw, {
   }, 'write-worktree')
 const wtWriteValue = wtWrite.envelope.result.value
 expect('worktree：写落到主检出的 traces（reopen ok）', wtWriteValue && wtWriteValue.ok === true, JSON.stringify(wtWriteValue))
-rmSync(WT, { recursive: true, force: true })
+removeDirBestEffort(WT)
 
 // ── 写子进程的沙箱档位：跟随会话，不把完全权限降级 ──────────────────────────
 // 旧写法把写子进程的档位写死成 workspace-write：完全权限的会话在 Windows 上写不进去
@@ -2206,10 +2326,12 @@ function newKbHarness(payload, timers) {
   const worktreeValue = (await kbRpc(fromWorktree.harness, 'copilot-kb-recheck', {}, 'kb-recheck-wt')).envelope.result.value
   process.env.DSH_SLEUTH_KB_ROOT = savedRoot
   const worktreeCommand = fromWorktree.shell.calls.filter((command) => command.includes('kb_sync.py')).pop() || ''
+  const posixSlashes = (value) => String(value).replace(/\\/g, '/')
+  const worktreeCommandPosix = posixSlashes(worktreeCommand)
   expect('知识库：worktree 会话按主检查重',
     worktreeValue && worktreeValue.notice
-    && worktreeCommand.includes("--root '" + KB_REPO + "'")
-    && !worktreeCommand.includes("--root '" + worktree + "'"),
+    && worktreeCommandPosix.includes("--root '" + posixSlashes(KB_REPO) + "'")
+    && !worktreeCommandPosix.includes("--root '" + posixSlashes(worktree) + "'"),
     JSON.stringify({ value: worktreeValue, command: worktreeCommand }))
 
   // ⑪ 检出里没有 scripts/kb_sync.py：静默停用，不报错也不起子进程。
@@ -2316,8 +2438,8 @@ expect('知识库：卸载时收回可选注入的 timer fiber',
   && kbTimerHarness.injected.filter((item) => item.services.indexOf('timer') >= 0).length === 1
   && kbTimerHarness.injected.every((item) => item.services.indexOf('timer') < 0 || item.fiber.disposed === true),
   JSON.stringify(kbTimerHarness && kbTimerHarness.injected.map((item) => ({ services: item.services, disposed: item.fiber.disposed }))))
-rmSync(SANDBOX, { recursive: true, force: true })
-rmSync(KB_SANDBOX, { recursive: true, force: true })
+removeDirBestEffort(SANDBOX)
+removeDirBestEffort(KB_SANDBOX)
 delete process.env.DSH_SLEUTH_KB_ROOT
 
 process.stdout.write('\n' + checks + ' 条断言，' + failures + ' 条失败\n')

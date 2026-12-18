@@ -6,6 +6,18 @@ return {
     // 会话的沙箱档位由 sandbox-policy 服务解析（显式授予 > 会话最后一条 sandbox/mode 事件 > 部署默认）。
     // 服务缺席时下面退回写死的 workspace-write，行为与改动前一致。
     const sandboxPolicySvc = ctx.get('sandboxPolicy')
+    // 常驻包把自己的检出根交进来（link 安装）。整页面板可以在没有会话时打开，
+    // 也可能只有别的工作区里的会话；只靠会话列表会解析不到仓库。
+    // 它排在会话列表之后：会话里有可跑的检出时仍跟会话，都没有本仓检出时才用它。
+    // 热加载路与拷进 profile 的副本没有这一项，照旧从会话找。
+    const pluginRoot = (() => {
+      try {
+        const root = ctx.get('sleuthRepoRoot')
+        return typeof root === 'string' && root ? root : ''
+      } catch (e) {
+        return ''
+      }
+    })()
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
@@ -82,7 +94,8 @@ return {
     // **不能取"列表里第一个带 cwd 的"**（2026-11-03 实测）：同一台机器上还有别的工作区，DSH 默认工作区
     // 留下过一个空会话、在会话列表里排在前面——取第一个会把面板钉到那个空目录，表现为「诊断记录为空」
     // 与「体检脚本 can't open file」（整页面板与侧边栏入口都不带会话上下文，全走这条兜底）。
-    // 现在的顺序：本会话 cwd（能跑面板就先用它）→ 会话列表里第一个能跑面板的 → 本会话 cwd → 列表第一个。
+    // 现在的顺序：本会话 cwd（能跑面板就先用它）→ 会话列表里第一个能跑面板的
+    // → 常驻包自己的检出（会话列表里没有本仓时靠它）→ 本会话 cwd → 列表第一个。
     function sessionCwds() {
       if (!sessions || typeof sessions.list !== 'function') return []
       try {
@@ -120,6 +133,7 @@ return {
       for (const c of list) {
         if (c !== direct && await looksLikeSleuthRoot(c)) return c
       }
+      if (typeof pluginRoot === 'string' && pluginRoot && await looksLikeSleuthRoot(pluginRoot)) return pluginRoot
       return direct || (list.length ? list[0] : undefined)
     }
     async function rawCwdOf(sessionId) {
@@ -2177,19 +2191,24 @@ return {
     }
     // 面板只需要团队合计与覆盖计数；逐部署的 id / owner / 指标不出 host。
     // 数据最小化放在这一层：客户端、devtools 或后续组件拿到的都只是聚合。
-    function _ageDaysOf(value) {
+    // `now` 是可选的「当前时刻」（毫秒）。默认取 `Date.now()`：覆盖计数按当天日期判近期/超期，
+    // 与 `scripts/metrics_health.py` 的口径一致。检查注入固定时刻，于是这段判定与运行日期无关
+    // （不注入时如果把期望值按编写当天的距离写死，过了那天整条断言变红）。
+    function _ageDaysOf(value, now) {
       const t = Date.parse(String(value || ''))
-      return isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 86400000)) : null
+      const base = (now === undefined || now === null) ? Date.now() : Number(now)
+      if (!isFinite(t) || !isFinite(base)) return null
+      return Math.max(0, Math.round((base - t) / 86400000))
     }
-    function sanitizeField(view) {
+    function sanitizeField(view, now) {
       const deps = Array.isArray(view.deployments) ? view.deployments : []
       const limit = Number(view.stale_days) || 14
       const within = deps.filter((d) => {
-        const age = _ageDaysOf(d.last_report)
+        const age = _ageDaysOf(d.last_report, now)
         return age !== null && age <= limit
       }).length
       const stale = deps.filter((d) => {
-        const age = _ageDaysOf(d.last_report)
+        const age = _ageDaysOf(d.last_report, now)
         return age !== null && age > limit
       }).length
       const weeks = (view.weeks || []).map((w) => {

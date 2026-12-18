@@ -247,9 +247,7 @@
       }, [selected, s.paletteOpen])
 
       React.useEffect(() => {
-        reportToken.current += 1
         timelineToken.current += 1
-        setReportState({ open: false, loading: false, text: '', error: '' })
         setTimelineState({ open: false, loading: false, items: [], error: '' })
         setUndoBusy(false)
       }, [selected, filter, searchText, s.paletteOpen])
@@ -645,8 +643,18 @@
         setSedLedeOverflow(sedLedeOpen || el.scrollHeight > el.clientHeight + 1)
       }, [view, sedPickKey, sedPickTitle, sedLedeOpen])
 
-      if (!s.paletteOpen) return null
-      if (s.data && s.data.ok === false && s.data.code === 'E_NO_ROOT') return null
+      const reportViewerOpen = !!(s.reportViewer && s.reportViewer.open)
+      const reportViewerRef = React.useRef(null)
+      React.useEffect(() => {
+        if (!reportViewerOpen) return
+        const node = reportViewerRef.current
+        if (node && typeof node.focus === 'function') {
+          try { node.focus() } catch { /* 替身渲染没有焦点 API */ }
+        }
+      }, [reportViewerOpen])
+
+      if (!s.paletteOpen && !reportViewerOpen) return null
+      if (s.data && s.data.ok === false && s.data.code === 'E_NO_ROOT' && !reportViewerOpen) return null
 
       const loadFailed = !data && (s.phase === 'error' || !!(s.data && s.data.ok === false))
       const loading = !data && !loadFailed
@@ -694,36 +702,25 @@
         }
       }
 
-      function toggleReport(target) {
+      function viewReport(target) {
         if (!target) return
-        if (reportState.open) {
-          reportToken.current += 1
-          setReportState({ open: false, loading: false, text: '', error: '' })
-          return
-        }
-        const wanted = target.sessionId
-        const token = reportToken.current + 1
-        reportToken.current = token
-        const apply = (next) => {
-          if (reportToken.current !== token || selectedRowRef.current !== wanted) return
-          setReportState(next)
-        }
-        setReportState({ open: true, loading: true, text: '', error: '' })
-        rpcCall('copilot-report', {
-          cwd: store.cwd,
-          tracesDir: data && data.tracesDir,
-          traceSessionId: wanted,
-          traceFile: target.file || '',
-          reportFile: target.reportFile || (target.extra && target.extra.reportFile) || '',
-        }).then((res) => {
-          if (res && res.ok) {
-            apply({ open: true, loading: false, text: String(res.text || ''), error: '' })
-            if (reportToken.current === token) flash(tr('hint.reportOpen'))
-          } else {
-            apply({ open: true, loading: false, text: '', error: (res && res.message) || tr('report.none') })
+        setPaletteOpen(false)
+        const how = openReportForRow(target)
+        if (how === 'sidebar') flash(tr('hint.reportOpen'))
+      }
+
+      // 证据片主点击：收起工作台后在右侧栏打开；回落时复制「路径[:行号]」并写出原因。
+      // 打开成功不另给提示：工作台收起与右侧栏出现文件本身就是反馈。
+      function openEvidence(target, filePath, line) {
+        const ref = line ? String(filePath) + ':' + line : String(filePath)
+        openEvidenceInSidebar(target, filePath, line).then((result) => {
+          if (result === 'sidebar') {
+            setPaletteOpen(false)
+            return
           }
-        }, (error) => {
-          apply({ open: true, loading: false, text: '', error: String((error && error.message) || error) })
+          copyToClipboard(ref).then((ok) => flash(ok
+            ? tr('hint.evidenceFallback', { reason: tr('evidence.reason.' + result) })
+            : tr('hint.copyFailed')))
         })
       }
 
@@ -797,7 +794,7 @@
         items.push({ group: 'primary', label: tr('command.primary') + '：' + primary.label, run: () => runPrimary(target) })
         items.push({ group: 'copy', label: tr('action.copySummary'), run: () => copyAndFlash(summaryText(target, data)) })
         items.push({ group: 'copy', label: tr('copy.issue'), run: () => copyAndFlash(issueText(target)) })
-        items.push({ group: 'view', label: tr('action.viewReport'), run: () => toggleReport(target) })
+        items.push({ group: 'view', label: tr('action.viewReport'), run: () => viewReport(target) })
         if (target.activeCase) items.push({ group: 'view', label: tr('action.upstream'), run: () => fillDraft(upstreamDraft(target, data.upstream)) })
         items.push({ group: 'view', label: tr('action.loadTimeline'), run: () => toggleTimeline(target) })
         if ((target.activeCase || isPending(target)) && primary.key !== 'feedback') {
@@ -941,4 +938,3 @@
       const originSession = row ? (row.harnessSession || '') : ''
       const resumedSessions = row ? (row.resumeSessions || []).filter((sid) => sid && sid !== originSession) : []
       const currentSession = store.sessionId || ''
-

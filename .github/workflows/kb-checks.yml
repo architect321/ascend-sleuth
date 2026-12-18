@@ -15,9 +15,9 @@ name: kb-checks
 on:
   push:
     branches: [main]
-    paths: ["knowledge/**", "domains.yaml", "references/**", "skills/**", "metrics/**", "proposals/**", "eval/**", "tests/**", "docs/**", "README.md", ".gitattributes", "triage-tree.yaml", "source-catalog.d/**", "triage-tree.d/**", "dsh-plugins/**", "scripts/**", "trace-status.yaml", "sleuth.config.yaml", "config/**", ".github/workflows/**", ".github/actions/**"]
+    paths: ["knowledge/**", "domains.yaml", "references/**", "skills/**", "metrics/**", "proposals/**", "eval/**", "tests/**", "docs/**", "README.md", ".gitattributes", "triage-tree.yaml", "source-catalog.d/**", "triage-tree.d/**", "dsh-plugins/**", "scripts/**", "trace-status.yaml", "sleuth.config.yaml", "config/**", ".github/workflows/**", "CLAUDE.md", "CONTEXT.md", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE/**", ".github/actions/**"]
   pull_request:
-    paths: ["knowledge/**", "domains.yaml", "references/**", "skills/**", "metrics/**", "proposals/**", "eval/**", "tests/**", "docs/**", "README.md", ".gitattributes", "triage-tree.yaml", "source-catalog.d/**", "triage-tree.d/**", "dsh-plugins/**", "scripts/**", "trace-status.yaml", "sleuth.config.yaml", "config/**", ".github/workflows/**", ".github/actions/**"]
+    paths: ["knowledge/**", "domains.yaml", "references/**", "skills/**", "metrics/**", "proposals/**", "eval/**", "tests/**", "docs/**", "README.md", ".gitattributes", "triage-tree.yaml", "source-catalog.d/**", "triage-tree.d/**", "dsh-plugins/**", "scripts/**", "trace-status.yaml", "sleuth.config.yaml", "config/**", ".github/workflows/**", "CLAUDE.md", "CONTEXT.md", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE/**", ".github/actions/**"]
 
 jobs:
   # ── 细网：这次改了哪一面 ──────────────────────────────────────────────────────
@@ -33,12 +33,15 @@ jobs:
   #   metrics-validation   ← metrics、code
   #   proposal-audit       ← proposals、code
   #   docs-index           ← docs（含 README；skill 名单取自 docs/_manifest.yaml，不扫 skills/）、code
+  #   code-glossary        ← docs、code、proposals、skills、panels（人读面增量代号扫描）
+  #   workflow-paths       ← code（改 scripts/ 时复验粗细网一致性）、all（改 workflow 自身时全量复验）
   #   holdout-integrity    ← eval、code
   #   eval-scorecard       ← eval、knowledge（case↔夹具的负载类型覆盖算在 case 上）、code
   #   unit-tests           ← scripts、tests、source-catalog.d（跑哪些测试按改动选，见强度让步）
-  #   test-portability     ← tests（被扫对象）、scripts（检查器自身）
+  #   test-portability     ← tests、dsh-plugins/**/test（被扫对象）、scripts（检查器自身）
   #   unit-tests-windows   ← scripts、tests、source-catalog.d（与 unit-tests 同一份选择，分 4 片）
   #   panel-checks         ← dsh-plugins、scripts、metrics、skills、docs、trace-status.yaml
+  #   plugin-smoke-windows ← dsh-plugins、scripts（插件测试会起 scripts/report_lint.py 等）
   #   skill-self-contained ← skills（只 grep skills/，不执行脚本，故不吃 code）
   #   arena-gate-rule      ← scripts（跑的是 --self-test，用合成样本）
   #
@@ -77,6 +80,10 @@ jobs:
   #   · panel-checks 还经 metrics_health.py --check → verify_references.py 读到 references/（删掉
   #     references/env-vars 时 metrics_health rc 1→2，会翻 panel_render_check.js 的 status===1 断言），
   #     但门组不含 references——这一层由 reference-validation 兜住（同一输入它必红），无静默放行。
+  #   · plugin-smoke-windows 只跑 trace-offload 的 host-smoke 与 acceptance-experiment 两条确定性
+  #     Node 套件（Linux 侧 panel-checks 也跑同一对）。它不跑 unit-tests-windows 的 Python 单测：
+  #     那个 job 只在 code 面触发且按 4 片轮转，改 dsh-plugins 的 PR 不会跑到它。real-case-experiment
+  #     要本机真实会话日志与 zstd，不进 CI。其余插件的 Node 测试不在 Windows 上跑。
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -145,7 +152,7 @@ jobs:
             if [ "$all" = true ] || printf '%s\n' "$changed" | grep -qE "$pat"; then v=true; fi
             echo "$name=$v" >> "$OUT"
           }
-          emit docs       '^docs/|^README\.md$'
+          emit docs       '^docs/|^README\.md$|^CLAUDE\.md$|^CONTEXT\.md$|^AGENTS\.md$'
           emit knowledge  '^knowledge/|^domains\.yaml$|^triage-tree\.yaml$|^triage-tree\.d/|^\.gitattributes$'
           emit references '^references/'
           emit metrics    '^metrics/'
@@ -153,7 +160,7 @@ jobs:
           emit eval       '^eval/'
           emit skills     '^skills/'
           emit code       '^scripts/|^tests/|^source-catalog\.d/|^config/|^sleuth\.config\.yaml$'
-          emit panels     '^dsh-plugins/|^trace-status\.yaml$'
+          emit panels     '^dsh-plugins/|^trace-status\.yaml$|^\.github/PULL_REQUEST_TEMPLATE/'
 
           # unit-tests 用这份列表按改动选测试（映射算法与回退条件在 scripts/select_unit_tests.py）。
           # 无基线时（all=true）列表只列 scripts/tests；选择脚本此时只按 --all 回退全量，不读内容。
@@ -295,6 +302,65 @@ jobs:
       # （metrics/field.yaml）。同一个脚本里先验源再验生成物（行形状 / 部署是否登记 /
       # 白名单字段 / 生成物与源一致），与上两条的分工同形。
       - run: python3 scripts/build_field.py --check
+
+  # 粗网与细网一致性：细网（changes job 的 emit）能算出来的面，workflow 级 paths:
+  # 必须盖得住——GitHub 只有 workflow 级 paths:，粗网不命中整个 workflow 就不起，
+  # job 里的 if: 没有机会求值。粗细网脱节时对应的门**静默不跑**：没人报错，
+  # 没人看到 check。本仓在这个坑上栽过两轮，所以固化成机械门。
+  workflow-paths:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.all == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pyyaml
+      - run: python3 scripts/check_workflow_paths.py
+
+  # 代号词表一致性：机械可判的那部分进 CI。
+  # 为什么进 CI（准入三条逐条对照）：①机械可查——未登记代号与越界用途都是字面比对，
+  # 没有主观判断；②后果确定——代号未登记时解码器给不出含义，审读者只能裸读字面；
+  # ③复发≥2 次——同形冲突已实测发生多次（A1/A2/A3 同时是设计公理、roadmap 事项与
+  # 平台代号前缀；P0 同时是优先级与流程事项族）。
+  # 边界：**只查词表层**，不查行文可读性。prose 可读性是判断性规范，按
+  # docs/guide/git-workflow.md「人读性与代号约定」第 8 条不进 CI——那部分归独立预核的
+  # 黑话判定与 reviewer 抽审。把行文检查塞进 CI 只会逼出套话（原则六）。
+  # 为什么用增量模式而不是全量：全量扫描在**人读面**上仍有若干越界与未登记代号是存量欠账，
+  # 全量门会立刻让所有 PR 变红——那是逼人改历史档案。增量模式只判本次新增的行：
+  # 新增的越界即红，存量留在报告侧逐条清理。
+  code-glossary:
+    needs: changes
+    if: >-
+      needs.changes.outputs.docs == 'true' || needs.changes.outputs.code == 'true' ||
+      needs.changes.outputs.proposals == 'true' || needs.changes.outputs.skills == 'true' ||
+      needs.changes.outputs.panels == 'true' || needs.changes.outputs.all == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 增量扫描要能 diff 到 PR 基线；浅克隆拿不到基线提交，git diff 会失败。
+          # 取不到基线时脚本 fail closed（退出非零），不退化成只报不红的全量扫描。
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pyyaml
+      # 增量模式：只判相对基线新增的行，命中即红。存量欠账不因此变红——
+      # 那要靠逐条清理，不是靠门禁逼人改历史（改历史就是篡改审计链）。
+      #
+      # 扫的是**人读面**：docs / skills / 方案文档 / 面板文案 / PR 模板 / 根文档。
+      # 不扫 references/、knowledge/、eval/——那是词条、case 与评估夹具的数据面，
+      # 字段名、平台代号、报错原文照原样保留（writing-norms §2 的原值例外），
+      # 拿人读面的规则去判它会误报（实测 eval/ 下 19 个（文件 × 代号）对命中，
+      # 全在 yaml 夹具与数据面）。
+      - name: 代号扫描（增量：未登记 / 越界）
+        run: |
+          set -eu
+          python3 scripts/render_review_summary.py --scan-changed docs/ skills/ \
+            proposals/ dsh-plugins/ .github/PULL_REQUEST_TEMPLATE/ README.md CONTEXT.md CLAUDE.md AGENTS.md \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}"
 
   proposal-audit:
     needs: changes
@@ -474,20 +540,21 @@ jobs:
   # 测试可移植性静态检查：编码、路径分隔符、字节级换行夹具、平台专有 API、解释器字面量。
   # 这些写法在 Linux 上不触发失败，只会在 Windows 上暴露；Linux 单测没有 Windows 执行环境，
   # 此前只能等维护者在 Windows 上手动跑。编码类（R2）已有 tests/test_subprocess_encoding.py
-  # 在 scripts/ 与 tests/ 两面钉住；本 job 在 tests/ 面补 R1、R3–R6（R2 与它重复覆盖）。
+  # 在 scripts/ 与 tests/ 两面钉住；本 job 在 tests/ 面补 R1、R3–R6（R2 与它重复覆盖），
+  # 并在 dsh-plugins/**/test 的 .mjs / .js 上查 N1–N3（含符号链接调用）。
   # 判定口径见 docs/spec/test-portability.md。
-  # 准入判据（CLAUDE.md）：①机械可判（AST 扫描，不联网、不装包）②后果确定（命中即红；误报靠
+  # 准入判据（CLAUDE.md）：①机械可判（AST 与词法扫描，不联网、不装包）②后果确定（命中即红；误报靠
   # 行内豁免逐条处理）③复发（Windows 上编码/路径类问题已出现两轮）。
   test-portability:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.panels == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      # 只读 AST，不装 pyyaml、不联网。
+      # 只读源码做 AST 与词法扫描，不装 pyyaml、不联网。
       - run: python3 scripts/check_test_portability.py
 
   # Windows 单测：同一份测试选择在 windows-latest 上再跑一遍。Linux 全绿而新增用例依赖 POSIX
@@ -605,11 +672,17 @@ jobs:
       # CI 里没有 gh，上游能力位会报未就绪——冒烟只断言它是布尔值，不依赖本机登录态。
       # 整页包的知识库子页：状态、同步源、两个开关、保存与失败降级（假 ctx，不联网）。
       - run: node dsh-plugins/dsh-sleuth-panels/test/knowledge-tab-smoke.mjs
+      # 统一设置页：兜底、聚合页子 slot、展开记忆、状态上报、只装一个插件、聚合页卸载后的恢复。
+      - run: node dsh-plugins/dsh-sleuth-panels/test/settings-ui-smoke.mjs
       - run: node dsh-plugins/dsh-sleuth-copilot/test/render-smoke.mjs
       - run: node dsh-plugins/dsh-sleuth-copilot/test/host-smoke.mjs
       # 自动收尾：插件失败摘要 + 面板失败项读模型（sweep-log 缺失时走插件状态兜底）。
       - run: node dsh-plugins/dsh-sleuth-autoclose/test/host-smoke.mjs
       - run: node dsh-plugins/dsh-sleuth-panels/test/autoclose-failure-smoke.mjs
+      # Trace 外置插件：Python helper 生命周期单测 + 宿主调度/旁路/守卫/契约一致性与真实 helper 集成冒烟。
+      - run: python3 -m unittest discover -s dsh-plugins/dsh-sleuth-trace-offload/test -p "test_*.py" -v
+      - run: SLEUTH_TEST_PYTHON=python3 node dsh-plugins/dsh-sleuth-trace-offload/test/host-smoke.mjs
+      - run: SLEUTH_TEST_PYTHON=python3 node dsh-plugins/dsh-sleuth-trace-offload/test/acceptance-experiment.mjs
       # 独立整页包 canvas：client 半是 `build.mjs` 从 client-src 拼出的生成物，先判产物与源一致；
       # 四条测试覆盖 host 读 traces（YAML 解析、路径穿越拒绝、RPC 信封）、布局引擎、页面渲染
       # 与注册面（main 的 key `sleuth-canvas` + sidebar.panellist 同 id）。不需要 DSH。
@@ -621,6 +694,33 @@ jobs:
       # fixtures 的源（trace-samples/）与生成物（JSON）必须一致：重跑生成器后不得留下 diff。
       - run: python3 dsh-plugins/dsh-sleuth-canvas/fixtures/build-fixtures.py
       - run: git diff --exit-code -- dsh-plugins/dsh-sleuth-canvas/fixtures
+
+  # Windows 默认管道编码是 cp936，而 Node 按 UTF-8 解码 Python 的输出；只有真正在 Windows 上跑
+  # 才会暴露「两个进程对同一段字节的编码假设不同」。只改插件的 PR 不会触发 unit-tests-windows
+  # （它的 if 是 code），所以单独成 job，按 panels 触发；不改任何编码环境变量，验证测试自己带 env。
+  plugin-smoke-windows:
+    name: plugin-smoke-windows
+    needs: changes
+    if: needs.changes.outputs.panels == 'true' || needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # Windows 上 setup-python 提供 python.exe，不写 python3；SLEUTH_TEST_PYTHON 交给 resolvePython()。
+      - run: python -m pip install pyyaml
+      - name: 在 Windows 上跑 trace-offload 的两条 Node 冒烟
+        shell: bash
+        env:
+          SLEUTH_TEST_PYTHON: python
+        run: |
+          set -eu
+          node dsh-plugins/dsh-sleuth-trace-offload/test/host-smoke.mjs
+          node dsh-plugins/dsh-sleuth-trace-offload/test/acceptance-experiment.mjs
 
   skill-self-contained:
     needs: changes
@@ -668,4 +768,3 @@ jobs:
           python-version: "3.11"
       - run: pip install pyyaml
       - run: python3 scripts/eval_arena.py --self-test
-

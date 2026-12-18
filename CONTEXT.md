@@ -1,6 +1,6 @@
 # Ascend Sleuth 术语表
 
-本文件是项目的领域术语表（ubiquitous language）：文档、skill、issue、PR 中的用词以此为准，避免同义漂移。本表只回答"这个词是什么意思"。机制怎么运作、由谁裁决，按"你要做什么"查[权威归属表](docs/mechanism/evolution-mechanism.md)。
+本文件是项目的领域术语表（ubiquitous language）：仓库文档与 skill 里讲这些对象时用词以此为准，避免同义漂移。定位报告、issue、PR 的正文第一次提到某个对象时，先用一句读者能懂的话说明它是什么，再沿用这里的名字。本表只回答"这个词是什么意思"。机制怎么运作、由谁裁决，按"你要做什么"查[权威归属表](docs/mechanism/evolution-mechanism.md)。
 
 ## Language
 
@@ -53,7 +53,7 @@ _避免_：command、plugin、tool
 _避免_：priority、urgency、影响
 
 **Soft Match（软匹配）**:
-case 的 `compat` 区间与客户环境的匹配方式；不匹配只降置信度不排除（机制语义见 CLAUDE.md「Soft match」）。
+case 的 `compat` 区间与客户环境的匹配方式；不匹配或无法比较只降为线索、不排除候选（机制语义见 CLAUDE.md「Soft match」）。
 _避免_：strict match、精确匹配
 
 **Reference（先验知识词条）**:

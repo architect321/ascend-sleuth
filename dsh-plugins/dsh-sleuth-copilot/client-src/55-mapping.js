@@ -174,7 +174,16 @@
         if (Number.isFinite(number) && number >= 0) return number
         return Array.isArray(item) ? item.length : 0
       }
+      // 证据预检结果按路径原样带过：ok / missing / outside，其余取值不认。
+      const evidenceStatus = {}
+      const rawStatus = doc.evidenceStatus && typeof doc.evidenceStatus === 'object' && !Array.isArray(doc.evidenceStatus)
+        ? doc.evidenceStatus : {}
+      Object.keys(rawStatus).forEach((key) => {
+        const value = rawStatus[key]
+        if (value === 'ok' || value === 'missing' || value === 'outside') evidenceStatus[String(key)] = value
+      })
       return {
+        evidenceStatus,
         incidentEnv: String(doc.incidentEnv || ''),
         incident: listOrNull(doc.incident),
         incidentTotal: countOf(doc.incident, doc.incidentTotal),
@@ -273,6 +282,42 @@
     // 样本 chip 若在但没被选中，仍单独保留，弹层入口不随优先级被藏掉。
     function dockSampleChip(row, onSample) {
       return identityChips(row, onSample).find((chip) => chip.key === 'sample') || null
+    }
+
+    // 状态条上的报告状态：只在外置全路单有报告状态时出现，轻量档与手工 trace 不显示。
+    function reportChipFor(row) {
+      const extra = (row && row.extra) || {}
+      if (String(extra.reportMode || '') !== 'full') return null
+      const rs = String(extra.reportStatus || '')
+      const basis = String(extra.reportBasisVersion || '')
+        || (extra.reportBasisSeq !== null && extra.reportBasisSeq !== undefined ? 'v' + extra.reportBasisSeq : '')
+      const basisText = basis || tr('none')
+      const n = String(extra.reportNewRecords || 0)
+      if (rs === 'running') return { key: 'report', tone: 'brand', text: tr('report.running') }
+      if (rs === 'ok') {
+        return {
+          key: 'report', tone: 'success',
+          text: tr('report.chip.ok', { basis: basisText }),
+          title: tr('report.basis', { basis: basisText }),
+        }
+      }
+      if (rs === 'stale') {
+        return {
+          key: 'report', tone: 'warn',
+          text: tr('report.chip.stale', { basis: basisText, n }),
+          title: tr('report.stale', { basis: basisText, n }),
+        }
+      }
+      if (rs === 'failed') {
+        const error = String(extra.reportError || '').trim() || tr('none')
+        const shortError = error.length > 40 ? error.slice(0, 38) + '…' : error
+        return {
+          key: 'report', tone: 'error',
+          text: tr('report.chip.failed', { error: shortError }),
+          title: tr('report.failed', { error }),
+        }
+      }
+      return null
     }
 
     function chipsFor(row) {

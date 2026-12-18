@@ -40,8 +40,8 @@ const BUNDLE_NAME = 'dsh-sleuth-panels'
 const CHANNEL = '/ascend-sleuth-panels'
 
 // 面板清单：id 只用于日志前缀；host/client 是动态方言的源文件（唯一真源）。
-// sleuth-console 是 client-only：它不注册工具与 RPC，只把两个面板的视图装进一个整页
-// （main + sidebar.panellist）。三个源文件共用包里的 SLEUTH_VIEWS 登记表。
+// sleuth-console 与 sleuth-settings 是 client-only：前者把两个面板的视图装进一个整页
+// （main + sidebar.panellist），后者注册统一的 Ascend Sleuth 设置页；它们共用包里的 SLEUTH_VIEWS 登记表。
 const PANELS = [
   {
     id: 'ascend-panel',
@@ -56,6 +56,10 @@ const PANELS = [
   {
     id: 'sleuth-console',
     client: 'dsh-plugins/sleuth-console/console-client.js',
+  },
+  {
+    id: 'sleuth-settings',
+    client: 'dsh-plugins/sleuth-console/settings-client.js',
   },
 ]
 
@@ -99,6 +103,9 @@ function renderHost() {
     '// 插件，并补一层适配：harness.handle → connection RPC 路由分发表、harness.registerTool →',
     '// ctx.tools.register、harness.defineTool → dsh 自带 @deepseek-ai/dsh-tools（解析不到时', 
     '// 用本文件的最小实现，见下面的 try/catch）。',
+    "import { existsSync } from 'node:fs'",
+    "import { dirname, resolve as resolvePath } from 'node:path'",
+    "import { fileURLToPath } from 'node:url'",
     '',
   ].join('\n')
 
@@ -187,21 +194,47 @@ function renderHost() {
     '// `await execution.result()` 上（ShellRunResult：exitCode/signal/timedOut/aborted/stdout.text/stderr.text）。',
     '// 两边形状不同，而面板那段又把异常吞成"未找到可用的 Python 3 解释器"，所以在这里补桥：',
     '// 真服务已有 `run` 就原样透传（旧 DSH 行为不变），没有就映射到 execute + result()。',
+    '//',
+    '// 面板源码在 link 安装时指向仓库里的包，整页「Ascend Sleuth」又可以在没有会话时打开。',
+    '// 这时会话列表可能是空的，或是别的工作区里的会话，只靠会话 cwd 解析不到仓库根，',
+    '// 知识库页就会把「解析不到仓库目录」报成「读不到同步状态」。适配层从自身模块路径',
+    '// 向上找带 `scripts/kb_sync.py` 与 `scripts/pr_status.py` 的检出根，经 ctx.get(\'sleuthRepoRoot\')',
+    '// 交给面板；拷进 profile 的副本找不到仓库根时不提供，面板照旧退回会话。',
+    'function pluginRepoRoot() {',
+    '  try {',
+    '    let dir = dirname(fileURLToPath(import.meta.url))',
+    '    for (let i = 0; i < 6; i += 1) {',
+    "      dir = resolvePath(dir, '..')",
+    "      if (existsSync(resolvePath(dir, 'scripts', 'kb_sync.py'))",
+    "        && existsSync(resolvePath(dir, 'scripts', 'pr_status.py'))) return dir",
+    '    }',
+    '  } catch (e) {',
+    '    return undefined',
+    '  }',
+    '  return undefined',
+    '}',
+    'const SLEUTH_REPO_ROOT = pluginRepoRoot()',
+    '',
     'function panelCtx(ctx) {',
     "  const shell = ctx.get('shell')",
-    "  if (shell === undefined || typeof shell.run === 'function' || typeof shell.execute !== 'function') return ctx",
-    '  const facade = {',
-    '    // 显式转发，别把 this 绑到 façade 上（服务的私有字段在真服务对象上）',
-    '    resolve: (request) => shell.resolve(request),',
-    '    execute: (spec) => shell.execute(spec),',
-    '    run: async (spec) => {',
-    '      const execution = await shell.execute(spec)',
-    "      return typeof execution.result === 'function' ? await execution.result() : execution",
-    '    },',
-    '  }',
+    "  const facade = shell !== undefined && typeof shell.run !== 'function' && typeof shell.execute === 'function'",
+    '    ? {',
+    '      // 显式转发，别把 this 绑到 façade 上（服务的私有字段在真服务对象上）',
+    '      resolve: (request) => shell.resolve(request),',
+    '      execute: (spec) => shell.execute(spec),',
+    '      run: async (spec) => {',
+    '        const execution = await shell.execute(spec)',
+    "        return typeof execution.result === 'function' ? await execution.result() : execution",
+    '      },',
+    '    } : null',
+    '  if (facade === null && SLEUTH_REPO_ROOT === undefined) return ctx',
     '  return new Proxy(ctx, {',
     '    get(target, prop) {',
-    "      if (prop === 'get') return (name) => (name === 'shell' ? facade : target.get(name))",
+    '      if (prop === \'get\') return (name) => {',
+    "        if (name === 'shell' && facade !== null) return facade",
+    "        if (name === 'sleuthRepoRoot') return SLEUTH_REPO_ROOT",
+    '        return target.get(name)',
+    '      }',
     '      const value = Reflect.get(target, prop)',
     "      return typeof value === 'function' ? value.bind(target) : value",
     '    },',
@@ -326,7 +359,7 @@ function renderClient() {
     "// host.call(name, args) → ctx.get('connection').rpc.call(CHANNEL, name, args)。",
     '// React 由页面的模块表提供（与宿主同一份，不重复安装）。',
     '//',
-    '// SLEUTH_VIEWS 是三个源文件之间的登记表：两个面板把视图写进去，sleuth-console 的整页',
+    '// SLEUTH_VIEWS 是源文件之间的登记表：两个面板把视图写进去，sleuth-console 的整页',
     '// 按 id 取来渲染。动态热加载路径没有这个对象，面板因此退回 conversation.view 的 tab。',
     '',
   ].join('\n')

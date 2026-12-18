@@ -1,15 +1,16 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:e0340735e6e7)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:bc19525c27c2)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:01b8a940596e)
+//   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
 // 校验：`node scripts/build_panel_bundle.js --check`。
 //
 // 面板源码是动态插件方言（靠沙箱提供的 host 通信）；这里原文嵌入页面产物，并补一层适配：
 // host.call(name, args) → ctx.get('connection').rpc.call(CHANNEL, name, args)。
 // React 由页面的模块表提供（与宿主同一份，不重复安装）。
 //
-// SLEUTH_VIEWS 是三个源文件之间的登记表：两个面板把视图写进去，sleuth-console 的整页
+// SLEUTH_VIEWS 是源文件之间的登记表：两个面板把视图写进去，sleuth-console 的整页
 // 按 id 取来渲染。动态热加载路径没有这个对象，面板因此退回 conversation.view 的 tab。
 window.__ModuleLoader__.load({
   id: 'dsh-sleuth-panels',
@@ -70,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:e0340735e6e7) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:bc19525c27c2) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -475,7 +476,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 构建时注入的面板包版本（`scripts/build_panel_bundle.js` 把占位符换成 package.json 的 version）。
     // 为什么要有：面板是「装进 profile 的常驻插件 + 浏览器按 rev 缓存」两层，改完看不到新版时
     // 无法区分"装的还是旧包"与"浏览器缓存了旧 bundle"。有这个串，一眼就能判。
-    const PANEL_VERSION = '0.11.24'
+    const PANEL_VERSION = '0.11.30'
 
     function shortUrl(u) {
       const s = String(u).replace(/^https?:\/\//i, '')
@@ -581,7 +582,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         return ''
       }
     }
-    // 人读时间：列表右上一行显示 MM-DD HH:mm（本地时区），完整时间放 title。
+    // 人读时间：列表右上一行显示 M-DD HH:mm（本地时区），完整时间放 title。
+    // 月份不补零（1 月是 "1-05"），日与时分补零。
     function fmtTime(iso) {
       if (!iso) return null
       const d = new Date(iso)
@@ -2304,12 +2306,12 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       // 拆到卡头下方与卡体深处两处，读者接不上各自的入口（旧版就是这么散的）。
       const docRow = (reportPath || s.sedimentCandidates)
         ? React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-            // 两个入口的词必须不同：一个在面板里读（TL;DR / 依据链 / 一键复制全文），
+            // 两个入口的词必须不同：一个在面板里读（TL;DR / 证据链 / 一键复制全文），
             // 一个把那**份文件**交给默认应用打开。旧的「看报告 / 打开报告」四个字里只差两个、
             // 且都以"报告"结尾，实测被读成同一个动作；「读正文」「用系统应用打开」又被读成
             // 术语（"正文"指什么、"系统应用"是什么）。现在两个词分指两样东西：报告 / 报告文件。
             reportPath ? React.createElement('button', {
-              type: 'button', onClick: toggleReport, title: '在面板里看这份报告：TL;DR / 依据链 / 修复方案，可一键复制全文',
+              type: 'button', onClick: toggleReport, title: '在面板里看这份报告：TL;DR / 证据链 / 修复方案，可一键复制全文',
               style: { background: reportOpen ? 'color-mix(in srgb, ' + T.brand + ' 10%, transparent)' : 'transparent', border: '1px solid ' + T.border, color: T.text, borderRadius: 'var(--r-pill)', padding: '2px 11px', fontSize: 'var(--t-tiny)', fontWeight: 600, cursor: 'pointer' },
             }, reportOpen ? '收起报告' : '看报告') : null,
             reportPath ? React.createElement('button', {
@@ -4178,10 +4180,6 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const fmtDate = (v) => {
         const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || ''))
         return m ? (m[2] + '-' + m[3]) : null
-      }
-      const ageDays = (v) => {
-        const t = Date.parse(String(v || ''))
-        return isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 86400000)) : null
       }
       const nText = (v) => (v === null || v === undefined) ? NOT_RECORDED : String(v)
       if (!field.ok) {
@@ -9137,6 +9135,289 @@ return {
           if (typeof dispose === 'function') dispose()
         } catch (e) { /* 一个卸载失败不阻塞其余 */ }
       }
+    }
+  },
+}
+// ---- 原文结束 ----
+        })()
+      },
+    },
+    {
+      id: 'sleuth-settings',
+      build(host, styles) {
+        return (function () {
+// ---- dsh-plugins/sleuth-console/settings-client.js (sha256:cdcb5dd40750) 原文开始 ----
+// sleuth-console/settings-client.js —— 统一设置页「Ascend Sleuth」（client-only，拼进 dsh-sleuth-panels）
+//
+// 一屏能力列表，不再用页签：每个能力一行（名字、一句话作用、状态），点开原地展开
+// 它的配置，一次只展开一项；收起只是隐藏，不卸载。能力内容由各自插件注册到本页
+// 声明的子 slot；插件未装时对应行不出现。子插件在聚合页缺失时仍会注册自己的
+// settings.section 兜底，看到本页声明的子 slot 后再撤销兜底。
+return {
+  apply(ctx) {
+    const slots = ctx.slots || (typeof ctx.get === 'function' ? ctx.get('slots') : undefined)
+    if (slots === undefined || slots === null) return
+
+    const h = React.createElement
+    const styleHost = typeof styles !== 'undefined' && styles !== null ? styles : (typeof ctx.get === 'function' ? ctx.get('styles') : undefined)
+    const SETTINGS_ID = 'ascend-sleuth-settings'
+    const CHILD_VLLM = 'ascend-sleuth.settings.vllm-kb'
+    const CHILD_ASYNC_TRACE = 'ascend-sleuth.settings.async-trace'
+    const OPEN_STORAGE_KEY = 'ascend-sleuth.settings.open-capability'
+    const CAPS = [
+      {
+        id: 'vllm-kb',
+        key: CHILD_VLLM,
+        label: 'vllm-kb',
+        desc: '外部只读知识库：按版本查源码、修复链、手册原文、截图转文字',
+      },
+      {
+        id: 'async-trace',
+        key: CHILD_ASYNC_TRACE,
+        label: 'Async Trace',
+        desc: '主代理只记当场判断，后台生成诊断 Trace 与报告',
+      },
+    ]
+
+    const CSS = `
+      .sse-root{max-width:920px;padding:8px 0 32px;color:var(--dsw-alias-label-primary,#1f2328);
+        font-family:var(--dsw-font-family,var(--font-sans,-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif))}
+      .sse-title{font-size:18px;line-height:28px;font-weight:500;letter-spacing:.1px}
+      .sse-sub{margin-top:2px;font-size:13px;line-height:22px;color:var(--dsw-alias-label-secondary,#57606a)}
+      .sse-list{display:flex;flex-direction:column;gap:10px;margin-top:18px}
+      .sse-cap{border:0.5px solid var(--dsw-alias-border-l4,rgba(0,0,0,.16));
+        border-radius:var(--dsw-radius-xl,20px);
+        background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,#fff));
+        box-shadow:0 1px 2px rgba(15,17,21,.02);overflow:hidden;
+        transition:border-color .16s ease,box-shadow .16s ease}
+      .sse-cap[data-open="true"]{border-color:color-mix(in srgb,var(--dsw-alias-label-primary,#1f2328) 24%,transparent);
+        box-shadow:0 2px 10px rgba(15,17,21,.05)}
+      .sse-cap-head{display:flex;align-items:flex-start;gap:10px;width:100%;box-sizing:border-box;margin:0;
+        padding:14px 12px 14px 18px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+      .sse-cap-head:focus-visible{outline:none;box-shadow:inset 0 0 0 3px color-mix(in srgb,var(--acc-blue,var(--dsw-alias-brand-primary,#0969da)) 22%,transparent)}
+      .sse-cap-main{flex:1;min-width:0}
+      .sse-cap-titleline{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:22px}
+      .sse-cap-name{font-size:14px;line-height:22px;font-weight:600;letter-spacing:.1px}
+      .sse-desc{display:block;margin-top:3px;font-size:12.5px;line-height:20px;color:var(--dsw-alias-label-secondary,#57606a)}
+      .sse-chev{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
+        margin-top:-3px;border-radius:8px;color:var(--dsw-alias-label-tertiary,#7a828c);
+        transition:background-color .16s ease,color .16s ease}
+      .sse-cap-head:hover .sse-chev{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));
+        color:var(--dsw-alias-label-primary,#1f2328)}
+      .sse-chev svg{display:block;transition:transform .18s ease}
+      .sse-cap[data-open="true"] .sse-chev svg{transform:rotate(180deg)}
+      .sse-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;box-sizing:border-box;
+        border:1px solid transparent;border-radius:999px;font-size:11.5px;line-height:20px;font-weight:500;white-space:nowrap}
+      .sse-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+      .sse-badge[data-tone="ok"]{color:#1a7f37;border-color:color-mix(in srgb,#1a7f37 28%,transparent);
+        background:color-mix(in srgb,#1a7f37 8%,transparent)}
+      .sse-badge[data-tone="off"]{color:var(--dsw-alias-label-secondary,#57606a);
+        border-color:color-mix(in srgb,var(--dsw-alias-label-secondary,#57606a) 22%,transparent);
+        background:color-mix(in srgb,var(--dsw-alias-label-secondary,#57606a) 6%,transparent)}
+      .sse-badge[data-tone="off"] .sse-dot{background:var(--dsw-static-neutral-bluish-500,#979da6)}
+      .sse-badge[data-tone="warn"]{color:#9a6700;border-color:color-mix(in srgb,#9a6700 28%,transparent);
+        background:color-mix(in srgb,#9a6700 8%,transparent)}
+      .sse-cap-body{padding:0 16px 2px}
+      .sse-cap[data-open="false"] .sse-cap-body{display:none}
+      .sse-cap-body .to-head,.sse-cap-body .vk-head{display:none}
+      .sse-cap-body .to-root,.sse-cap-body .vk-root{max-width:none;padding-top:0}
+      .sse-cap-body .to-root>.to-card:first-of-type{margin-top:0}
+      .sse-empty{margin-top:18px;padding:20px 22px;border:1px dashed var(--dsw-alias-border-l4,rgba(0,0,0,.16));
+        border-radius:var(--dsw-radius-xl,20px);color:var(--dsw-alias-label-secondary,#57606a);font-size:13px;line-height:1.7}
+      .sse-empty strong{display:block;margin-bottom:4px;color:var(--dsw-alias-label-primary,#1f2328);font-size:14px;font-weight:600}
+    `
+
+    let cssDisposer = null
+    if (styleHost && typeof styleHost.insert === 'function') {
+      try { cssDisposer = styleHost.insert(CSS) } catch (e) { cssDisposer = null }
+    }
+
+    const childEntries = (key) => {
+      try { return slots.entries(key) } catch (e) { return [] }
+    }
+    const readAvailability = () => {
+      const out = {}
+      for (const cap of CAPS) out[cap.id] = childEntries(cap.key).length > 0
+      return out
+    }
+    const availableIds = (available) => CAPS.filter((cap) => available[cap.id]).map((cap) => cap.id)
+    const readSavedOpen = () => {
+      try {
+        if (typeof localStorage === 'undefined' || localStorage === null) return ''
+        return localStorage.getItem(OPEN_STORAGE_KEY) || ''
+      } catch (e) { return '' }
+    }
+    const writeSavedOpen = (id) => {
+      try {
+        if (typeof localStorage === 'undefined' || localStorage === null) return
+        if (id) localStorage.setItem(OPEN_STORAGE_KEY, id)
+        else localStorage.removeItem(OPEN_STORAGE_KEY)
+      } catch (e) { /* 存不了展开记忆时仍可用，只是下次不恢复 */ }
+    }
+
+    function SettingsPage(props) {
+      const renderSlot = props && props.renderSlot
+      const [available, setAvailable] = React.useState(readAvailability)
+      const [statuses, setStatuses] = React.useState({})
+      const [active, setActive] = React.useState(() => {
+        const a = readAvailability()
+        const ids = availableIds(a)
+        const saved = readSavedOpen()
+        if (saved && a[saved]) return saved
+        return ids.length === 1 ? ids[0] : null
+      })
+
+      React.useEffect(() => {
+        let alive = true
+        const refresh = () => {
+          if (!alive) return
+          const next = readAvailability()
+          setAvailable((prev) => {
+            const same = CAPS.every((cap) => Boolean(prev[cap.id]) === Boolean(next[cap.id]))
+            return same ? prev : next
+          })
+        }
+        const offs = []
+        for (const cap of CAPS) {
+          try {
+            const off = slots.subscribe(cap.key, refresh)
+            if (typeof off === 'function') offs.push(off)
+          } catch (e) { /* 旧客户端没有 subscribe 时仍按首屏读取 */ }
+        }
+        refresh()
+        return () => {
+          alive = false
+          for (const off of offs) { try { off() } catch (e) {} }
+        }
+      }, [])
+
+      const availabilityKey = CAPS.map((cap) => (available[cap.id] ? '1' : '0')).join('')
+
+      // 首屏、插件晚装或卸载时：当前展开项不可用就回到唯一可用项，否则全部收起。
+      // 用户手动收起单项不改变 availabilityKey，不会被这里重新展开。
+      React.useEffect(() => {
+        const ids = availableIds(available)
+        setActive((prev) => {
+          if (prev !== null && ids.indexOf(prev) >= 0) return prev
+          return ids.length === 1 ? ids[0] : null
+        })
+        setStatuses((prev) => {
+          let changed = false
+          const next = {}
+          for (const cap of CAPS) {
+            if (available[cap.id] && prev[cap.id]) next[cap.id] = prev[cap.id]
+            else if (prev[cap.id]) changed = true
+          }
+          return changed ? next : prev
+        })
+      }, [availabilityKey])
+
+      const reportStatus = (id, next) => {
+        let normalized = null
+        if (next && typeof next.label === 'string' && next.label !== '') {
+          const tone = next.tone === 'ok' || next.tone === 'warn' ? next.tone : 'off'
+          normalized = { tone, label: next.label }
+        }
+        setStatuses((prev) => {
+          const cur = prev[id] || null
+          if (cur === null && normalized === null) return prev
+          if (cur !== null && normalized !== null && cur.tone === normalized.tone && cur.label === normalized.label) return prev
+          const out = Object.assign({}, prev)
+          if (normalized === null) delete out[id]
+          else out[id] = normalized
+          return out
+        })
+      }
+
+      const toggle = (id) => {
+        const willOpen = active !== id
+        const next = willOpen ? id : null
+        setActive(next)
+        writeSavedOpen(next)
+      }
+
+      const head = h('div', null,
+        h('div', { className: 'sse-title' }, 'Ascend Sleuth'),
+        h('div', { className: 'sse-sub' }, '统一管理外部知识服务与异步诊断记录'),
+      )
+
+      const ids = availableIds(available)
+      if (ids.length === 0) {
+        return h('div', { className: 'sse-root' }, head,
+          h('div', { className: 'sse-empty' },
+            h('strong', null, '还没有可用的 Ascend Sleuth 配置项'),
+            '安装 vllm-kb 或 Async Trace 插件后，对应配置会出现在这里。',
+          ),
+        )
+      }
+
+      const rows = CAPS.filter((cap) => available[cap.id]).map((cap) => {
+        const open = active === cap.id
+        const status = statuses[cap.id] || null
+        const bodyId = 'sse-body-' + cap.id
+        return h('section', {
+          key: cap.id,
+          className: 'sse-cap',
+          'data-id': cap.id,
+          'data-open': open ? 'true' : 'false',
+        },
+          h('button', {
+            type: 'button',
+            className: 'sse-cap-head',
+            'aria-expanded': open ? 'true' : 'false',
+            'aria-controls': bodyId,
+            onClick: () => toggle(cap.id),
+          },
+            h('span', { className: 'sse-cap-main' },
+              h('span', { className: 'sse-cap-titleline' },
+                h('span', { className: 'sse-cap-name' }, cap.label),
+                status !== null
+                  ? h('span', { className: 'sse-badge', 'data-tone': status.tone, role: 'status' },
+                      h('span', { className: 'sse-dot', 'aria-hidden': 'true' }), status.label)
+                  : null,
+              ),
+              h('span', { className: 'sse-desc' }, cap.desc),
+            ),
+            h('span', { className: 'sse-chev', 'aria-hidden': 'true' },
+              h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none' },
+                h('path', {
+                  d: 'M4 6l4 4 4-4',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.5,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                }),
+              ),
+            ),
+          ),
+          h('div', { className: 'sse-cap-body', id: bodyId, hidden: !open },
+            renderSlot(cap.key, {
+              embedded: true,
+              onStatus: (next) => reportStatus(cap.id, next),
+            }, {
+              fallback: h('div', { className: 'sse-empty' }, cap.label + ' 配置暂不可用。'),
+            }),
+          ),
+        )
+      })
+
+      return h('div', { className: 'sse-root' }, head, h('div', { className: 'sse-list' }, rows))
+    }
+
+    const dispose = slots.inject('settings.section', () => slots.register({
+      name: 'settings.section',
+      id: SETTINGS_ID,
+      order: 120,
+      label: 'Ascend Sleuth',
+      children: {
+        [CHILD_VLLM]: { kind: 'single', scope: 'root' },
+        [CHILD_ASYNC_TRACE]: { kind: 'single', scope: 'root' },
+      },
+    }, SettingsPage))
+
+    return () => {
+      try { if (typeof dispose === 'function') dispose() } catch (e) { /* 卸载失败不阻塞其余面板 */ }
+      try { if (typeof cssDisposer === 'function') cssDisposer() } catch (e) {}
     }
   },
 }

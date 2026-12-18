@@ -9,6 +9,27 @@ const { execFileSync } = require('child_process')
 
 const repo = path.resolve(__dirname, '..')
 
+// ---- 固定时钟 ----
+// 面板里"距今 N 天"的口径（覆盖计数的近期/超期、诊断记录的近 30 天筛选、欠 N 天）都按**运行
+// 当天**的时钟算。检查把时钟钉在一个固定时刻：夹具与期望值从同一个时刻推出来，于是这段检查在
+// 任何日期跑结果都一样。写死日历日期的夹具配写死的期望值，过了那天整条断言会变红——现场覆盖
+// 计数那条就是这么红的（夹具的上报日固定，期望的"近期 1 / 超期 1"按编写当天的距离算）。
+const FIXED_NOW = Date.parse('2026-11-01T00:00:00Z')
+const DAY_MS = 86400000
+// 钉住时钟跑一段代码：面板读到的 `Date.now()` 就是这一刻，代码出来就还原。
+function atClock(ms, fn) {
+  const real = Date.now
+  Date.now = () => ms
+  try { return fn() } finally { Date.now = real }
+}
+async function atClockAsync(ms, fn) {
+  const real = Date.now
+  Date.now = () => ms
+  try { return await fn() } finally { Date.now = real }
+}
+// 夹具日期：从基准时刻往前推 n 天（不手写日历日期，免得推错一天又得重数）
+const daysBeforeIso = (n, base) => new Date(base - n * DAY_MS).toISOString()
+
 // ---- Python 解释器解析（Windows 兼容）----
 // 与 dsh-plugins/*/panel-host.js 的同名解析同源：Windows 上 `python3` 常不存在
 // （python.org 安装器装的是 python.exe + py.exe 启动器；PATH 里 Store 的「应用执行
@@ -963,9 +984,10 @@ async function main() {
   // 面板挂在 `shell.overlay`（整帧悬浮层），平时是关着的，所以先点一下页脚入口把它打开。
   console.log('\n[ascend-panel 诊断记录面板]')
   {
-    // 固定基准日（同上：两次 Date.now() 造同一日的夹具会在调度暂停时跨天，断言偶发红）
-    const DAY_BASE = Date.parse('2026-11-01T00:00:00Z')
-    const day = n => new Date(DAY_BASE - n * 86400000).toISOString()
+    // 夹具日期从固定时刻往前推（FIXED_NOW 是全脚本共用的基准，见文件头的「固定时钟」）。
+    // 面板里「近 30 天」这类筛选按**运行当天**算，所以渲染时把时钟钉在同一时刻：
+    // 筛选读到的"今天"与夹具的日期出自一个基准，筛选计数与运行日期无关。
+    const day = n => daysBeforeIso(n, FIXED_NOW)
     const listHost = (method) => {
       if (method !== 'ascend-traces-list') return { ok: true }
       return {
@@ -1017,13 +1039,16 @@ async function main() {
       return tree
     }
     const textOf = (tree) => { const o = []; flatten(tree, o); return o.join(' ') }
-    const panelTree = await renderSeat(overlay, {})
+    const panelTree = await atClockAsync(FIXED_NOW, () => renderSeat(overlay, {}))
     const panelText = textOf(panelTree)
     expect('面板：头部给「N 条诊断记录 · 本工作区 M 个会话」的计数对照',
       /3 条诊断记录 · 本工作区 40 个会话/.test(panelText), panelText)
     expect('面板：五个筛选都在', ['全部', '待回报', '可复用', '未收尾', '近 30 天'].every(k => panelText.includes(k)), panelText)
     expect('面板：筛选计数按搜索后集合算（待回报 1 / 可复用 1）',
       /待回报 1/.test(panelText) && /可复用 1/.test(panelText), panelText)
+    // 时间筛选的计数按钉住的时钟算：三单里只有 day(2) 那单在 30 天内开工。
+    expect('面板：「近 30 天」筛选的计数按夹具的开工日算（1 单）',
+      /近 30 天 1/.test(panelText), panelText)
     expect('面板：键盘提示在（↑↓ / Enter / Esc）',
       /↑↓ 选行/.test(panelText) && /Enter 打开/.test(panelText) && /Esc 关闭/.test(panelText), panelText)
     expect('面板：命中但库里没有的标「新形态」', /新形态/.test(panelText), panelText)
@@ -1039,10 +1064,10 @@ async function main() {
   // 时间）、同刻按开始时间、切到按价值后与「诊断」tab 同序、以及新控件没有落在键盘闭环之外。
   console.log('\n[ascend-panel 诊断记录 · 排序]')
   {
-    // 固定基准日：两次 Date.now() 造同一日的夹具，只要两次调用之间被调度暂停就变成两天，
-    // 「同刻并列」的断言会偶发红（实测踩过）。排序断言不依赖真实时钟。
-    const DAY_BASE = Date.parse('2026-11-01T00:00:00Z')
-    const day = n => new Date(DAY_BASE - n * 86400000).toISOString()
+    // 夹具日期从固定基准往前推（与上一节同一个 FIXED_NOW）：一次取一个时刻，
+    // 免得两次 Date.now() 落在不同日子时"同刻并列"变成两天（实测踩过）。
+    // 排序断言本身不依赖真实时钟。
+    const day = n => daysBeforeIso(n, FIXED_NOW)
     // 六单让两种排序给出不同顺序：
     //   按最后更新时间 → new(1 天前) → touched(2) → mid(10) → old(80) → tie-a / tie-b(都 95)
     //   按价值         → old(已沉淀) → mid(库中已有) → new / touched / tie-a / tie-b(其余，同档按更新时间)
@@ -1474,17 +1499,40 @@ async function main() {
     const sanTo = hostSrc.indexOf('async function loadField')
     expect('host 现场读数脱敏函数可抽出', sanFrom > 0 && sanTo > sanFrom)
     const san = new Function(hostSrc.slice(sanFrom, sanTo) + '\nreturn { sanitizeField: sanitizeField };')()
+    // 覆盖计数按**当天日期**判近期/超期。这段检查把时刻钉住：夹具的上报日从这一刻往前推，
+    // 期望值也从这一刻推，被测函数收到的是同一个时刻（注入进去）。于是运行日期变了，这段断言
+    // 的结果不变——不钉住的话，夹具日期固定而期望值按编写当天的距离写死，过了那天就整体变红。
+    const FIELD_NOW = Date.parse('2026-12-03T10:00:00+08:00')
     const raw = { asOf: '2026-12-03T10:00:00+08:00', reviewWindowDays: 90, stale_days: 14,
       deployments: [
-        { id: 'dep-a', owner: 'alice', cadence_days: 14, last_report: '2026-12-01T10:00:00+08:00', sessions_total: 2 },
-        { id: 'dep-b', owner: 'bob', cadence_days: 14, last_report: '2026-11-01T10:00:00+08:00', sessions_total: 1 },
+        // 距今 2 天 → 近期；距今 32 天 → 超期；没有上报时间 → 两边都不算
+        { id: 'dep-a', owner: 'alice', cadence_days: 14, last_report: daysBeforeIso(2, FIELD_NOW), sessions_total: 2 },
+        { id: 'dep-b', owner: 'bob', cadence_days: 14, last_report: daysBeforeIso(32, FIELD_NOW), sessions_total: 1 },
         { id: 'dep-c', owner: 'carol', cadence_days: 14, left_at: '2026-11-01', last_report: null }],
       weeks: [{ week: '2026-W49', deployments: ['dep-a'], sessions_total: 2 }], entries: [], references: [] }
-    const clean = san.sanitizeField(raw)
+    const clean = san.sanitizeField(raw, FIELD_NOW)
     expect('脱敏后不含 deployments', clean.deployments === undefined)
     expect('脱敏后覆盖计数正确（报过 3 / 近期 1 / 超期 1）',
       clean.coverage.registered === 3 && clean.coverage.recent === 1
       && clean.coverage.stale === 1)
+    // 边界：恰好 stale_days 天算近期，多一天算超期；没有上报时间的部署既不近期也不超期。
+    const edge = san.sanitizeField({ asOf: raw.asOf, stale_days: 14, deployments: [
+      { id: 'edge-14', last_report: daysBeforeIso(14, FIELD_NOW) },
+      { id: 'edge-15', last_report: daysBeforeIso(15, FIELD_NOW) },
+      { id: 'edge-none', last_report: null }] }, FIELD_NOW)
+    expect('边界：距上次上报恰好 stale_days 天算近期，多一天算超期',
+      edge.coverage.recent === 1 && edge.coverage.stale === 1)
+    expect('边界：没有上报时间的部署既不近期也不超期',
+      edge.coverage.registered === 3 && edge.coverage.recent + edge.coverage.stale === 2)
+    // 真实时钟挪到一年后：注入的时刻必须说了算，否则这段检查到了某天又会变红。
+    const shifted = atClock(FIELD_NOW + 400 * DAY_MS, () => san.sanitizeField(raw, FIELD_NOW))
+    expect('覆盖计数只认注入的时刻（真实时钟挪远后结果不变）',
+      shifted.coverage.registered === 3 && shifted.coverage.recent === 1
+      && shifted.coverage.stale === 1)
+    // 不注入时刻时走生产口径：按当天日期判（真实时钟挪远后全部超期，近期为 0）。
+    const byWall = atClock(FIELD_NOW + 400 * DAY_MS, () => san.sanitizeField(raw))
+    expect('不注入时刻时按当天日期判近期/超期（真实时钟挪远后近期为 0）',
+      byWall.coverage.recent === 0 && byWall.coverage.stale === 2)
     expect('周行不带部署 id，只带台数', !('deployments' in clean.weeks[0]) && clean.weeks[0].deployment_count === 1)
     expect('脱敏结果里不出现 id/owner', !JSON.stringify(clean).includes('dep-a')
       && !JSON.stringify(clean).includes('alice'))
@@ -2052,11 +2100,14 @@ _MS._run_no_pipe = no_fallback`)
       //   byScript → 有 scripts/metrics_health.py、没有 knowledge/
       //   byKnowledge → 有 knowledge/、没有 scripts/
       const byScript = path.join(tmpRoot, 'by-script')
+      const otherScript = path.join(tmpRoot, 'other-script')
       const byKnowledge = path.join(tmpRoot, 'by-knowledge')
       const scriptsOnly = path.join(tmpRoot, 'scripts-without-entry')
       const emptyLike = path.join(tmpRoot, 'empty-workspace')
       fs.mkdirSync(path.join(byScript, 'scripts'), { recursive: true })
       fs.writeFileSync(path.join(byScript, 'scripts', 'metrics_health.py'), '')
+      fs.mkdirSync(path.join(otherScript, 'scripts'), { recursive: true })
+      fs.writeFileSync(path.join(otherScript, 'scripts', 'metrics_health.py'), '')
       fs.mkdirSync(path.join(byKnowledge, 'knowledge'), { recursive: true })
       // 有 scripts/ 但没有体检入口：判据要查到文件，不能退化成"目录存在"
       fs.mkdirSync(path.join(scriptsOnly, 'scripts'), { recursive: true })
@@ -2070,10 +2121,10 @@ _MS._run_no_pipe = no_fallback`)
         list: () => cwds.map(cwd => ({ header: { cwd } })),
         get: () => (directCwd ? { header: { cwd: directCwd } } : null),
       })
-      const buildCwd = async (fsArg, sessionsArg) => {
-        const factory = new Function('fs', 'sessions',
+      const buildCwd = async (fsArg, sessionsArg, rootArg) => {
+        const factory = new Function('fs', 'sessions', 'pluginRoot',
           'return (async () => {\n' + cwdFnSrc + '\nreturn { pickCwdFromSessions }\n})()')
-        return await factory(fsArg, sessionsArg)
+        return await factory(fsArg, sessionsArg, rootArg)
       }
 
       // ① 列表里空工作区排在前面：必须挑能跑面板的那个（事故形状）
@@ -2118,6 +2169,36 @@ _MS._run_no_pipe = no_fallback`)
         const picked = await mod.pickCwdFromSessions()
         expect('没有会话服务：返回 undefined（不猜目录）', picked === undefined, String(picked))
       }
+      // ⑧ 整页无会话：常驻包把检出根交给面板，列表为空时也能定位仓库
+      {
+        const mod = await buildCwd(fsStub, sessionsStub([]), byScript)
+        const picked = await mod.pickCwdFromSessions()
+        expect('没有会话时用常驻包自己的检出根', picked === byScript, String(picked))
+      }
+      // ⑨ 会话都在不能跑面板的目录：不被它们带走，仍用常驻包检出根
+      {
+        const mod = await buildCwd(fsStub, sessionsStub([emptyLike]), byScript)
+        const picked = await mod.pickCwdFromSessions()
+        expect('只有不能跑面板的会话时用常驻包检出根', picked === byScript, String(picked))
+      }
+      // ⑩ 本会话本身就是能跑面板的检出：仍以本会话优先
+      {
+        const mod = await buildCwd(fsStub, sessionsStub([emptyLike], byScript), otherScript)
+        const picked = await mod.pickCwdFromSessions('sess-1')
+        expect('本会话是能跑面板的检出时不被常驻包检出根取代', picked === byScript, String(picked))
+      }
+      // ⑪ 会话列表里另有能跑面板的检出（多 clone/worktree）：仍跟会话列表，不被插件检出根取代
+      {
+        const mod = await buildCwd(fsStub, sessionsStub([emptyLike, otherScript]), byScript)
+        const picked = await mod.pickCwdFromSessions()
+        expect('列表里有能跑面板的检出时不被常驻包检出根取代', picked === otherScript, String(picked))
+      }
+      // ⑫ 本会话 cwd 不是检出、列表里另有可跑检出：仍按会话列表，不跳到插件检出根
+      {
+        const mod = await buildCwd(fsStub, sessionsStub([otherScript], emptyLike), byScript)
+        const picked = await mod.pickCwdFromSessions('sess-1')
+        expect('本会话 cwd 不可跑时先看会话列表，不先跳插件检出根', picked === otherScript, String(picked))
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
     }
@@ -2137,18 +2218,25 @@ _MS._run_no_pipe = no_fallback`)
       }
       return null
     }
-    const evFnSrc = ['sessionCwds', 'looksLikeBoardRoot', 'resolveCwd'].map(grabFn).filter(Boolean).join('\n')
-    expect('能从 ev-panel host 源文件抽出 sessionCwds / looksLikeBoardRoot / resolveCwd',
+    const evFnSrc = ['sessionCwds', 'looksLikeBoardRoot', 'resolveCwd', 'looksLikeSleuthRoot', 'resolveSyncCwd']
+      .map(grabFn).filter(Boolean).join('\n')
+    expect('能从 ev-panel host 源文件抽出会话与同步两套工作区解析函数',
       /function sessionCwds/.test(evFnSrc) && /function looksLikeBoardRoot/.test(evFnSrc)
-      && /function resolveCwd/.test(evFnSrc))
+      && /function resolveCwd/.test(evFnSrc) && /function looksLikeSleuthRoot/.test(evFnSrc)
+      && /function resolveSyncCwd/.test(evFnSrc))
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sleu-ev-cwd-'))
     try {
       const boardRoot = path.join(tmpRoot, 'board-root')
+      const otherBoardRoot = path.join(tmpRoot, 'other-board-root')
       const scriptsOnly = path.join(tmpRoot, 'scripts-without-board-script')
       const emptyLike = path.join(tmpRoot, 'empty-workspace')
       fs.mkdirSync(path.join(boardRoot, 'scripts'), { recursive: true })
       fs.writeFileSync(path.join(boardRoot, 'scripts', 'ev_board_data.py'), '')
+      fs.writeFileSync(path.join(boardRoot, 'scripts', 'pr_status.py'), '')
+      fs.mkdirSync(path.join(otherBoardRoot, 'scripts'), { recursive: true })
+      fs.writeFileSync(path.join(otherBoardRoot, 'scripts', 'ev_board_data.py'), '')
+      fs.writeFileSync(path.join(otherBoardRoot, 'scripts', 'pr_status.py'), '')
       fs.mkdirSync(path.join(scriptsOnly, 'scripts'), { recursive: true })
       fs.mkdirSync(emptyLike, { recursive: true })
       const fsStub = {
@@ -2160,10 +2248,10 @@ _MS._run_no_pipe = no_fallback`)
         list: () => cwds.map(cwd => ({ header: { cwd } })),
         get: () => (directCwd ? { header: { cwd: directCwd } } : null),
       })
-      const buildEvCwd = async (fsArg, sessionsArg) => {
-        const factory = new Function('fsSvc', 'sessions',
-          'return (async () => {\n' + evFnSrc + '\nreturn { resolveCwd }\n})()')
-        return await factory(fsArg, sessionsArg)
+      const buildEvCwd = async (fsArg, sessionsArg, rootArg) => {
+        const factory = new Function('fsSvc', 'sessions', 'pluginRoot',
+          'return (async () => {\n' + evFnSrc + '\nreturn { resolveCwd, resolveSyncCwd }\n})()')
+        return await factory(fsArg, sessionsArg, rootArg)
       }
       // ① 空工作区排在前面：挑能跑看板的那个
       {
@@ -2188,6 +2276,46 @@ _MS._run_no_pipe = no_fallback`)
         const mod = await buildEvCwd(undefined, sessionsStub([emptyLike, boardRoot]))
         expect('自演进页：fs 服务缺席时退回第一个带 cwd 的', (await mod.resolveCwd(null)) === emptyLike,
           String(await mod.resolveCwd(null)))
+      }
+      // ⑤ 整页无会话：看板与同步都从常驻包自己的检出根读
+      {
+        const mod = await buildEvCwd(fsStub, sessionsStub([]), boardRoot)
+        expect('自演进页：没有会话时用常驻包自己的检出根', (await mod.resolveCwd(null)) === boardRoot,
+          String(await mod.resolveCwd(null)))
+        expect('知识库同步：没有会话时用常驻包自己的检出根', (await mod.resolveSyncCwd(null)) === boardRoot,
+          String(await mod.resolveSyncCwd(null)))
+      }
+      // ⑥ 会话都在不能跑面板的目录：两套解析都仍用常驻包检出根
+      {
+        const mod = await buildEvCwd(fsStub, sessionsStub([emptyLike]), boardRoot)
+        expect('自演进页：只有不能跑看板的会话时用常驻包检出根', (await mod.resolveCwd(null)) === boardRoot,
+          String(await mod.resolveCwd(null)))
+        expect('知识库同步：只有不能跑同步的会话时用常驻包检出根',
+          (await mod.resolveSyncCwd(null)) === boardRoot, String(await mod.resolveSyncCwd(null)))
+      }
+      // ⑦ 本会话本身就是能跑面板的检出：仍以本会话优先
+      {
+        const mod = await buildEvCwd(fsStub, sessionsStub([emptyLike], otherBoardRoot), boardRoot)
+        expect('自演进页：本会话是能跑看板的检出时不被常驻包检出根取代',
+          (await mod.resolveCwd('sess-1')) === otherBoardRoot, String(await mod.resolveCwd('sess-1')))
+        expect('知识库同步：本会话是能跑同步的检出时不被常驻包检出根取代',
+          (await mod.resolveSyncCwd('sess-1')) === otherBoardRoot, String(await mod.resolveSyncCwd('sess-1')))
+      }
+      // ⑧ 会话列表里另有能跑看板/同步的检出：两套解析仍跟会话列表，不被插件检出根取代
+      {
+        const mod = await buildEvCwd(fsStub, sessionsStub([emptyLike, otherBoardRoot]), boardRoot)
+        expect('自演进页：列表里有能跑看板的检出时不被常驻包检出根取代',
+          (await mod.resolveCwd(null)) === otherBoardRoot, String(await mod.resolveCwd(null)))
+        expect('知识库同步：列表里有能跑同步的检出时不被常驻包检出根取代',
+          (await mod.resolveSyncCwd(null)) === otherBoardRoot, String(await mod.resolveSyncCwd(null)))
+      }
+      // ⑨ 本会话 cwd 不是检出、列表里另有可跑检出：两套解析仍按会话列表，不跳到插件检出根
+      {
+        const mod = await buildEvCwd(fsStub, sessionsStub([otherBoardRoot], emptyLike), boardRoot)
+        expect('自演进页：本会话 cwd 不可跑时先看会话列表，不先跳插件检出根',
+          (await mod.resolveCwd('sess-1')) === otherBoardRoot, String(await mod.resolveCwd('sess-1')))
+        expect('知识库同步：本会话 cwd 不可跑时先看会话列表，不先跳插件检出根',
+          (await mod.resolveSyncCwd('sess-1')) === otherBoardRoot, String(await mod.resolveSyncCwd('sess-1')))
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
@@ -2286,7 +2414,9 @@ _MS._run_no_pipe = no_fallback`)
     //    **记录维护**动作，读者看不懂（实测反馈："最后一步……让人看不懂也觉得很奇怪"）。
     expect('诊断 tab：收起态优先显示问题背景（不是"最后一步"）', /背景/.test(dt) && /问题背景：第 2 单/.test(dt))
     expect('诊断 tab：无背景段时退回末条记录，且不再叫「最后一步」', /末条记录/.test(dt) && /定位到 device OOM/.test(dt) && !/最后一步/.test(dt))
-    expect('诊断 tab：收起态显示诊断开始时间（人读 MM-DD HH:mm）', /开始 \d{2}-\d{2} \d{2}:\d{2}/.test(dt), dt.slice(0, 200))
+    // 面板的月份不补零（1 月渲染成 "1-05"），所以月份写 \d{1,2}：写死两位等于把这条断言
+    // 绑在运行日期所在的月份上，落在 1—9 月必红（与覆盖计数同类的日期依赖）。
+    expect('诊断 tab：收起态显示诊断开始时间（人读 M-DD HH:mm）', /开始 \d{1,2}-\d{2} \d{2}:\d{2}/.test(dt), dt.slice(0, 200))
     expect('工具栏有按开始时间筛选的入口', /按诊断开始时间筛选/.test(ascSrc) && /timeRange !== 'all'/.test(ascSrc))
     expect('列表卡片记忆化（筛选/搜索时不重渲染未变的卡）', /const SessionCard = React\.memo/.test(ascSrc))
     expect('搜索防抖 120ms 且可取消', /queryTimerDispose = timer\.timeout\(\(\) => setQuery\(v\), 120\)/.test(ascSrc))
@@ -2789,7 +2919,7 @@ _MS._run_no_pipe = no_fallback`)
         '- 现象：profile_run 崩溃',
         '- 先动什么：换更新的构建复跑',
         '',
-        '## 3 依据链',
+        '## 3 证据链',
         '',
         '| # | 结论 | 证据 |',
         '|---|---|---|',
@@ -2858,7 +2988,7 @@ _MS._run_no_pipe = no_fallback`)
         expect('展开态正文与报告入口同时在场（挪进操作栏不等于挪丢）',
           /轨迹|用户输入/.test(texts) && /收起报告/.test(texts))
         expect('报告默认停在 TL;DR 节（正文里先给结论）', /现象：profile_run 崩溃/.test(texts))
-        expect('只渲染所选那一节（依据链正文不上屏，避免把整份报告铺开）', !/该构建已脱离分支/.test(texts))
+        expect('只渲染所选那一节（证据链正文不上屏，避免把整份报告铺开）', !/该构建已脱离分支/.test(texts))
         expect('报告是只读入口（没有写入报告的 RPC）', !/ascend-write-report/.test(ascSrc))
       }
     }
