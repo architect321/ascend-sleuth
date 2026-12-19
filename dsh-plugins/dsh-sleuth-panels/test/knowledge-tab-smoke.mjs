@@ -479,7 +479,7 @@ section('[知识库 · 客户端] 已是最新 / 开关关闭')
   check(switchByLabel(tree, '自动合并').props['aria-checked'] === 'true', '另一个开关保持打开')
 }
 
-section('[知识库 · 客户端] 落后 0 不等于一致：领先、分叉与领先数读不到')
+section('[知识库 · 客户端] 落后 0 不等于一致：落后优先、领先与领先数读不到')
 {
   // 截图同形：本机 v602aa76c、远端 v2efccb0e、落后 0；--show 的 ahead 是 1。
   const payload = showPayload()
@@ -511,10 +511,21 @@ section('[知识库 · 客户端] 落后 0 不等于一致：领先、分叉与�
   payload.sync.data.ahead = 2 // 默认 behind 是 12
   const { runtime, main } = await bootClient({ 'ascend-kb-sync-show': () => payload })
   const text = textOf(await runtime.render(main.component, { view: 'knowledge', sessionId: 's1' }))
-  check(text.indexOf('本机与远端已分叉：落后 12 个提交，领先 2 个提交') >= 0,
-    '同时落后与领先时说清分叉的两端计数', text.slice(0, 320))
-  check(text.indexOf('本次合并会带进') < 0, '分叉时不再说本次合并会带进改动面', text.slice(0, 400))
-  check(text.indexOf('先处理本地提交再同步') >= 0, '分叉时给下一步', text.slice(0, 400))
+  check(text.indexOf('落后 12 个提交；本机领先远端 2 个提交') >= 0,
+    '远端也领先时先显示本机落后于远端，并补上本机领先数', text.slice(0, 320))
+  check(text.indexOf('本机与远端已分叉') < 0, '同时落后与领先时不再显示「分叉」', text.slice(0, 320))
+  check(text.indexOf('本次合并会带进') < 0, '本地同时领先时不预告本次合并会带进改动面', text.slice(0, 400))
+  check(text.indexOf('先处理本地提交再同步') >= 0, '本地同时领先时给下一步', text.slice(0, 400))
+}
+{
+  const payload = showPayload()
+  payload.sync.data.ahead = null // behind 仍是 12
+  const { runtime, main } = await bootClient({ 'ascend-kb-sync-show': () => payload })
+  const text = textOf(await runtime.render(main.component, { view: 'knowledge', sessionId: 's1' }))
+  check(text.indexOf('落后 12 个提交。领先数读不到') >= 0,
+    '领先数读不到时，已读到的落后仍优先显示', text.slice(0, 320))
+  check(text.indexOf('本次合并会带进') < 0, '领先数读不到时不预告合并会带进改动面', text.slice(0, 400))
+  check(text.indexOf('本机与远端一致') < 0, '有落后时不报一致', text.slice(0, 320))
 }
 {
   // 权限受限的只读探测把 ahead 记成 unknown：落后 0 时版本号不同仍不能报「一致」。
@@ -1717,6 +1728,25 @@ section('[知识库 · 客户端] 同步结果：成功 / 未自动合并 / 失�
     '同源校验不一致时不给合并，并写清原因', textOf(t5).slice(0, 240))
   check(!!findButton(t5, '把 origin 设为归属仓'), '同源校验不一致的提示带「设为归属仓」按钮')
 
+  const localEquivalent = await bootClient({
+    'ascend-kb-sync-show': () => showPayload(),
+    'ascend-kb-sync-merge': () => ({
+      ok: true, merged: false, reason_code: 'E_LOCAL_EQUIVALENT',
+      reason_text: '本地提交的内容已在远端，已停止同步',
+      equivalent_local_commits: ['602aa76c', 'deadbeef'],
+    }),
+  })
+  let t6 = await localEquivalent.runtime.render(localEquivalent.main.component, { view: 'knowledge', sessionId: 's1' })
+  clickButton(t6, '立即同步')
+  t6 = await localEquivalent.runtime.render(localEquivalent.main.component, { view: 'knowledge', sessionId: 's1' })
+  const localEquivalentText = textOf(t6)
+  check(localEquivalentText.indexOf('已停止同步：本机 2 个提交的内容在远端已有相同内容') >= 0,
+    '本地提交的内容已在远端：显示已停止同步与提交数', localEquivalentText.slice(0, 400))
+  check(localEquivalentText.indexOf('请复核是否直接用远端内容覆盖本地提交') >= 0,
+    '本地提交内容与远端相同时，建议复核是否覆盖本地提交', localEquivalentText.slice(0, 400))
+  check(localEquivalentText.indexOf('处理工作区或本地提交后，再点「立即同步」') < 0,
+    '同内容命中时不再只说通用的「处理本地提交」', localEquivalentText.slice(0, 400))
+
   const nothing = await bootClient({
     'ascend-kb-sync-show': () => showPayload(),
     'ascend-kb-sync-merge': () => ({ ok: true, merged: false, reason_code: '', reason_text: '' }),
@@ -2320,6 +2350,20 @@ section('[知识库 · host] 状态与失败分类')
     check(!!value && value.ok === true && value.merged === false && value.reason_code === 'E_UNTRACKED'
       && Array.isArray(value.blocking_paths) && value.blocking_paths[0] === 'knowledge/a.yaml',
       '未跟踪文件会挡住合并：归到 E_UNTRACKED 并带清单', JSON.stringify(value))
+  }
+
+  const equivalentMerge = Object.assign({}, showDoc, {
+    ok: true, merge: 'none', reason: 'local-commits-in-remote',
+    equivalent_local_commits: ['602aa76c', 'deadbeef'],
+  })
+  {
+    const host = await bootHost(defaultPlan({ 'kb_sync --merge': () => okStdout(JSON.stringify(equivalentMerge)) }))
+    const value = valueOf(await host.call('ascend-kb-sync-merge', {}))
+    check(!!value && value.ok === true && value.merged === false && value.reason_code === 'E_LOCAL_EQUIVALENT'
+      && Array.isArray(value.equivalent_local_commits)
+      && value.equivalent_local_commits.length === 2
+      && value.equivalent_local_commits[0] === '602aa76c',
+      '本地提交内容已在远端：归到 E_LOCAL_EQUIVALENT 并带出提交号', JSON.stringify(value))
   }
 
   const rescuedMerge = Object.assign({}, showDoc, {
