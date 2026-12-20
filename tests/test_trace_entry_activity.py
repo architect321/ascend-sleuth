@@ -22,7 +22,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import entry_activity as ea  # noqa: E402
+from metrics import entries as ea  # noqa: E402
 import trace_entry_activity as tea  # noqa: E402
 
 TRACE = {
@@ -613,6 +613,16 @@ class DeltaTest(Fixture):
         rows = [r for r in self.rows() if r["id"] == "CASE-NEW"]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["selected"], 1)
+
+    def test_rows_follow_trace_created_week_not_run_week(self):
+        """选中/加载行按 trace 的 created_at 所在周落文件；运行周只作缺失时的回退。"""
+        doc = dict(TRACE, session_id="2026-10-09-12000-demo",
+                   created_at="2026-10-09T12:00:00+08:00")
+        self.write_trace(doc)
+        self.run_summarize(apply=True)          # run 在 2026-W42
+        rows = [r for r in self.rows() if r["kind"] == "case"]
+        self.assertTrue(rows)
+        self.assertTrue(all(r["_week"] == "2026-W41" for r in rows), rows)
 
     def test_local_detail_is_written_with_tool_calls(self):
         self.write_trace()

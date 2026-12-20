@@ -148,7 +148,7 @@ sediment_candidates:
 
 判"能不能当 reference"的判定标准：换个事故、换个客户还成立吗？只对本次个案成立的内容属于 case（走 to-postmortem）。
 
-`produced` 只用于 `kind: reference`：to-reference 产出词条后把对应候选从 `proposed`/`drafted` 改成 `produced` 并写 `ref_id`（写入口是 `scripts/trace_transition.py --field candidate`）。它回答"这单产出了哪些词条"，也让面板把"已产出"与"待复核"分开；case 候选的沉淀状态仍由 `sedimented` 那条轴记，不写 `produced`。
+`produced` 只用于 `kind: reference`：to-reference 产出词条后把对应候选从 `proposed`/`drafted` 改成 `produced` 并写 `ref_id`（写入口是 `scripts/trace_transition.py --field candidate`）。它回答"这单产出了哪些词条"，也让面板把"已产出"与"待复核"分开；case 候选的沉淀状态仍由 `sedimented` 那条轴记，不写 `produced`。PR 被关闭/拒绝/撤回时用 `--revert-candidate` 还原为 `proposed` 并清掉 `ref_id`。
 
 ### `procedure_follow` 事件（方法缺口消费点）
 
@@ -437,7 +437,7 @@ python3 scripts/trace_transition.py <sid> --field content --content-file /tmp/co
 
 trace 不止当过程记录读，还有第二个用途：换一个探索策略在这段历史上走一遍（同一批决策点，换不同的展开方式与停止点），用来判断当时的做法好不好。这个用途对记录有三项要求，缺了它，重放只能按写的人事后回忆重讲：
 
-- **顶层 `stop_reason`（会话收尾写一次）**：这一单为什么停。取值 `resolved_confirmed`（工程师确认修复生效）/ `halted_ask_user`（按流程停下等人回报）/ `budget_exhausted`（上下文或预算到线）/ `escalated_tier3`（转深度排查后仍无结论）/ `abandoned`（主动放弃，如材料不足）/ `closed_by_user`（用户在面板直接收尾）/ `unknown`（当时确实拿不到原因）。写入口 `trace_transition.py` 按 `trace-status.yaml` 的 `stop_reasons` 校验，七个取值都可写。停止点本身是探索策略的一部分：不记它，就判断不了当时该不该停在这里。
+- **顶层 `stop_reason`（会话收尾写一次）**：这一单为什么停。取值 `resolved_confirmed`（工程师确认修复生效）/ `halted_ask_user`（按流程停下等人回报）/ `budget_exhausted`（上下文或预算到线）/ `escalated_tier3`（转深度排查后仍无结论）/ `abandoned`（主动放弃，如材料不足）/ `closed_by_user`（用户在面板直接收尾）/ `unknown`（当时确实拿不到原因）。写入口 `trace_transition.py` 按 `trace-status.yaml` 的 `stop_reasons` 校验，七个取值都可写；进终态时缺 `stop_reason` 会被收尾检查拒绝（不再自动填 `closed_by_user`，面板收尾由面板显式传该值）。停止点本身是探索策略的一部分：不记它，就判断不了当时该不该停在这里。
 - **事件的 `parallel_group`（同批并发标记）**：同一次并行展开的几个动作共用一个值（自己起个短名即可），串行展开的动作不写。它记的是同时展开几个候选。
 - **事件的 `considered_candidates`（候选全集）**：筛选时看过的候选 id 列表，含没有取全文的那些。事件原有的 `candidates` 仍只写实际取全文的候选，所以 `candidates` 必须是 `considered_candidates` 的子集。
 

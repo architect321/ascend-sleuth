@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:a5ae2e8924f5)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:c32af896c133)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:31661eed5430)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:a5ae2e8924f5) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:c32af896c133) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -4219,6 +4219,10 @@ return {
       }
       for (const key of ['summary', 'severity', 'fix_emitted']) {
         if (payload[key] !== undefined && payload[key] !== null) body[key] = payload[key]
+      }
+      // 面板收尾由用户触发：写入口要求显式停止原因，这里按「用户在面板收尾」传 closed_by_user。
+      if (String(action).startsWith('close-')) {
+        body.stop_reason = String(payload.stop_reason || 'closed_by_user')
       }
       const payloadName = '.payload-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.json'
       let payloadAbs = null

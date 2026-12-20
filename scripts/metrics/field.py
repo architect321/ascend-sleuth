@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""field_report.py —— 现场读数的格式、读写与聚合口径（单一事实源）。
+"""metrics/field.py —— 现场读数的格式、读写与聚合口径（单一事实源）。
 
 为什么单独一个模块：这份数据的写入者（`metrics_field.py`）、生成器（`build_field.py`）、
 体检器（`metrics_health.py`）与面板都要读同一套字段形状。口径写在三处就会漂三次，
-而漂的那一次不报错——读数看起来照常，含义已经变了（见 `entry_activity.py` 头注的同一条理由）。
+而漂的那一次不报错——读数看起来照常，含义已经变了（见 `metrics/entries.py` 头注的同一条理由）。
 
 数据分三层：
 
@@ -37,23 +37,11 @@ SOURCE_DIR_REL = Path("metrics") / "field.d"
 GENERATED_REL = Path("metrics") / "field.yaml"
 STATE_REL = Path(".local") / "field-state.json"
 
-SCHEMA = "ascend-sleuth-field/1"
-DEPLOYMENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-
-#: 跨部署可交的字段（白名单）。带 id 的字段一律不进：`reference_detail`（词条 id）、
-#: `triage_miss_sessions`（session id）留在本机；它们只服务本机排查与面板明细。
-RATIO_FIELDS = ("routed_accuracy", "misdiagnosis_rate", "trace_completeness")
-COUNT_FIELDS = ("sessions_total", "tier2_hit")
-MAP_COUNT_FIELDS = ("feedback_capture", "triage_miss_classes")
-FIELD_FIELDS = COUNT_FIELDS + RATIO_FIELDS + ("by_category_hit", "stop_reasons") + MAP_COUNT_FIELDS
-FEEDBACK_KEYS = ("resolved", "not_resolved", "partial")
-MISS_KEYS = ("lexical_gap", "semantic_path", "routed_unrecorded", "no_triage_event")
-SOURCE_KEYS = ("deployment", "mode", "generated_at", "metrics", "sources", "notes", "skipped_traces",
-               "skipped_entry_rows", "entries", "references")
-#: 条目段只收有坏结局的条目：case 收 misdiagnosed>0，reference 收 fix_basis>0。
-CASE_REVIEW_KEYS = ("selected", "loaded", "resolved", "misdiagnosed", "case_error",
-                    "execution_error", "unattributed", "attribution_conflict")
-REF_REVIEW_KEYS = ("lookups", "hit", "miss", "skipped", "fix_basis")
+from metrics.schema import (  # noqa: E402
+    SCHEMA, DEPLOYMENT_ID_RE, RATIO_FIELDS, COUNT_FIELDS, MAX_FIELDS,
+    FIELD_FIELDS, REQUIRED_FIELD_FIELDS, FEEDBACK_KEYS, MISS_KEYS, SOURCE_KEYS, CASE_REVIEW_KEYS,
+    REF_REVIEW_KEYS,
+)
 
 
 # ---------------------------------------------------------------- 形状与求和
@@ -63,9 +51,16 @@ def empty_metrics() -> dict:
     """一份"什么分母都没有"的累计值：比率是 None（不写 0 冒充）。"""
     return {
         "sessions_total": 0,
+        "sessions_in_progress": 0,
+        "sessions_duplicate": 0,
         "tier2_hit": 0,
+        "unreported_hits": 0,
+        "pending_hit_sessions": 0,
+        "oldest_pending_days": 0,
         "routed_accuracy": None,
         "misdiagnosis_rate": None,
+        "hit_rate": None,
+        "resolution_rate": None,
         "by_category_hit": {},
         "feedback_capture": {k: 0 for k in FEEDBACK_KEYS},
         "trace_completeness": None,
@@ -79,7 +74,7 @@ def normalize_metrics(m: dict) -> dict:
     out = empty_metrics()
     if not isinstance(m, dict):
         return out
-    for key in COUNT_FIELDS:
+    for key in COUNT_FIELDS + MAX_FIELDS:
         val = m.get(key)
         out[key] = int(val) if isinstance(val, int) and not isinstance(val, bool) else 0
     for key in RATIO_FIELDS:
@@ -117,6 +112,8 @@ def add_metrics(acc: dict, m: dict) -> dict:
     """把一个 session 或一台部署的计数加到 `acc` 上（纯加法；比率按 ok/total 加权）。"""
     for key in COUNT_FIELDS:
         acc[key] = int(acc.get(key, 0) or 0) + int(m.get(key, 0) or 0)
+    for key in MAX_FIELDS:
+        acc[key] = max(int(acc.get(key, 0) or 0), int(m.get(key, 0) or 0))
     for key in RATIO_FIELDS:
         _add_ratio(acc, key, m.get(key))
     cats = acc.get("by_category_hit") or {}
@@ -271,10 +268,12 @@ def validate_source(doc: dict) -> list:
     skipped_rows = doc.get("skipped_entry_rows", 0)
     if not isinstance(skipped_rows, int) or isinstance(skipped_rows, bool) or skipped_rows < 0:
         errors.append(f"{rel}: skipped_entry_rows 应为非负整数（解析失败、没进条目段的源行数）")
-    for key in FIELD_FIELDS:
+    for key in REQUIRED_FIELD_FIELDS:
         if key not in metrics:
             errors.append(f"{rel}: metrics 缺字段 {key}")
-    for key in COUNT_FIELDS:
+    for key in COUNT_FIELDS + MAX_FIELDS:
+        if key not in metrics:
+            continue          # 后加字段：旧报告缺失合法，normalize_metrics 按 0 补齐
         val = metrics.get(key)
         if not isinstance(val, int) or isinstance(val, bool) or val < 0:
             errors.append(f"{rel}: metrics.{key} 应为非负整数")
@@ -369,7 +368,7 @@ def entry_sections(root: Path, deployment: str, attribution: dict = None, proble
     数据源是**源行**，不是生成物：生成物可能旧，读旧版本不会报错，只会少算条目。
     聚合调用 `entry_activity` 的同一套计数键，本机排行与中心复审因此同源。
     """
-    import entry_activity as ea
+    from . import entries as ea
 
     rows, read_problems = ea.read_source(root)
     if problems is not None:
@@ -545,6 +544,18 @@ HEADER = (
     "# 改法：改源文件（或在各部署跑 metrics_field.py --apply），然后重跑\n"
     "#       python3 scripts/build_field.py；CI 用 `--check` 校验生成物与源一致。\n"
 )
+
+
+def load_view(root: Path):
+    """读生成物 metrics/field.yaml；缺失或解析失败返回 None（调用方按缺数据说明）。"""
+    path = Path(root) / GENERATED_REL
+    if not path.exists():
+        return None
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 def render_view(view: dict) -> str:

@@ -1542,7 +1542,11 @@ async function main() {
     const fieldHost = (m, a) => m === 'ascend-metrics-load'
       ? { ok: true, periods, field: { ok: true, asOf: '2026-12-03T10:00:00+08:00',
           coverage: { registered: 1, recent: 1, stale: 0, left: 0 },
-          weeks: [{ week: '2026-W49', deployment_count: 1, sessions_total: 2, tier2_hit: 1,
+          weeks: [{ week: '2026-W49', deployment_count: 1, sessions_total: 2,
+            sessions_in_progress: 1, sessions_duplicate: 1, tier2_hit: 1,
+            unreported_hits: 1, pending_hit_sessions: 1, oldest_pending_days: 3,
+            hit_rate: { ok: 1, total: 2 }, resolution_rate: { ok: 1, total: 1 },
+            feedback_capture: { resolved: 1, not_resolved: 0, partial: 0 },
             routed_accuracy: { ok: 1, total: 1 }, misdiagnosis_rate: { ok: 0, total: 1 } }],
           reviewWindowDays: 90,
           entries: [{ id: 'CASE-1', title: 'demo', category: 'interrupt', selected: 2, loaded: 2,
@@ -1557,6 +1561,24 @@ async function main() {
       && !ftext.includes('dep-a') && !ftext.includes('alice'))
     expect('按周累计出现', ftext.includes('2026-W49'))
     expect('比率按分母显示', ftext.includes('误诊 0 / 1') && ftext.includes('路由 1 / 1'))
+    expect('命中单占比与命中后解决率分别显示',
+      ftext.includes('命中单占比 1 / 2') && ftext.includes('命中后解决率 1 / 1'))
+    expect('在办与重复单单独显示', ftext.includes('在办 1') && ftext.includes('重复 1'))
+    expect('未回报与挂账待回报挂到现场读数行',
+      ftext.includes('未回报命中 1') && ftext.includes('挂账待回报 1（最久 3 天）'))
+    const noFeedbackHost = (m, a) => m === 'ascend-metrics-load'
+      ? { ok: true, periods, field: { ok: true, asOf: '2026-12-03T10:00:00+08:00',
+          coverage: { registered: 1, recent: 1, stale: 0, left: 0 },
+          weeks: [{ week: '2026-W49', deployment_count: 1, sessions_total: 2, tier2_hit: 2,
+            hit_rate: { ok: 2, total: 2 },
+            feedback_capture: { resolved: 0, not_resolved: 0, partial: 0 },
+            routed_accuracy: { ok: 1, total: 1 }, misdiagnosis_rate: null }],
+          reviewWindowDays: 90, entries: [], references: [] } }
+      : ascHost(m, a)
+    const nftext = (await renderAsync(ascSrc, { sessionId: 'sess-1' }, noFeedbackHost)).text
+    expect('现场读数有命中但零回报时出反馈提醒（不再读 live 快照）',
+      nftext.includes('现场读数最新一周的反馈捕获为 0') && nftext.includes('2 个命中单'))
+    expect('有回报时不出反馈提醒', !ftext.includes('现场读数最新一周的反馈捕获为 0'))
     expect('口径写明累计', ftext.includes('累计口径'))
     expect('待复审列表出现 case 与 reference', ftext.includes('待复审') && ftext.includes('CASE-1')
       && ftext.includes('ref-one'))
@@ -2025,7 +2047,7 @@ print(json.dumps(n))
 import sys, subprocess, json, io, contextlib
 sys.path.insert(0, 'scripts')
 ${patchCode}
-import metrics_health as MH
+from metrics import health as MH
 buf = io.StringIO()
 sys.argv = ['metrics_health.py', '--json']
 with contextlib.redirect_stdout(buf):
@@ -3402,6 +3424,9 @@ _MS._run_no_pipe = no_fallback`)
         const transCmd = String((specs.filter(s => /trace_transition\.py/.test(String(s.command)))[0] || {}).command || '')
         expect('fs 写：参数正文仍走文件、不拼进命令行（中文/引号/$ 不被 shell 改写）',
           /--payload-file/.test(transCmd) && transCmd.indexOf('中文') < 0, transCmd.slice(0, 160))
+        expect('fs 写：收尾参数显式带 stop_reason（默认 closed_by_user）',
+          /"stop_reason":"closed_by_user"/.test(String((w3[0] || {}).content || '')),
+          String((w3[0] || {}).content || '').slice(0, 160))
         // 只读档：不写，给可读错误（不是让 fs 抛 file access denied）
         writes.length = 0
         const roRegs = boot(true)
@@ -4488,7 +4513,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
   // 实际是没人报结果。所以这里把"新口径必须读、旧件必须仍能读"两侧都钉住。
   {
     const hostSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-host.js'), 'utf8')
-    const mhSrc = fs.readFileSync(path.join(repo, 'scripts/metrics_health.py'), 'utf8')
+    const mhSrc = fs.readFileSync(path.join(repo, 'scripts/metrics/health.py'), 'utf8')
     expect('host 读新口径 feedback.outcome === pending',
       /String\(fb\.outcome \|\| ''\) === 'pending'/.test(hostSrc))
     expect('host 兼容旧 trace 的 feedback_pending（历史件仍要显示待回报）',
