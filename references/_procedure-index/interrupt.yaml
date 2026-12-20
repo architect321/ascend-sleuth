@@ -6,7 +6,7 @@
 #   一轮诊断最多加载一条流程（成本有界）。选择器与全部分片清单见：
 #   references/_procedure-index.yaml
 #
-# 本片流程条数：17    本片加载成本：约 2615 token
+# 本片流程条数：18    本片加载成本：约 2767 token
 entries:
 - id: ascend-aicore-error-triage
   title: AI Core Error 问题定位（RAS → NPU 硬件 → 软件 → msaicerr 分析）
@@ -114,6 +114,14 @@ entries:
   platforms:
   - cross
   file: references/methodologies/mindcluster-pod-vs-process-reschedule-flow.yaml
+- id: mindcluster-reschedule-level-routing
+  title: MindCluster 重调度级别分流（Job / Pod / 进程级 recover、retry、recover-in-place）
+  summary: MindCluster 重调度级别分流：按 recover-strategy、pod-rescheduling、fault-scheduling 判 Job / Pod / 进程级（retry、recover、recover-in-place）；含三档流程、升级阈值与回退。
+  categories:
+  - interrupt
+  platforms:
+  - cross
+  file: references/methodologies/mindcluster-reschedule-level-routing.yaml
 - id: mindio-mindspeed-process-reschedule-flow
   title: MindIO + MindSpeed 进程级重调度流程（recover：停训 → 逐组 rebuild → 首次集合通信建 HCCL 域 → 恢复）
   summary: MindIO + MindSpeed-LLM 进程级重调度（recover）流程：停训、退故障节点、OP_PT_COMM 触发 rebuild_group 逐组重建（1.1→1.9 日志）、首次集合通信才建 HCCL 域，以及按日志定位失败步骤和判读 ret:1 与回退。

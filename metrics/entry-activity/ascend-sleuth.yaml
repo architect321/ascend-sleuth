@@ -185,6 +185,7 @@ cold_never_looked_up:
 - memory-leak-and-oom-triage
 - memory-symptom-triage
 - mindcluster-pod-vs-process-reschedule-flow
+- mindcluster-reschedule-level-routing
 - mindio-mindspeed-process-reschedule-flow
 - misc-error-codes
 - model-inference-fault-patterns
