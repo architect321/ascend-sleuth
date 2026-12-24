@@ -1,14 +1,14 @@
 ---
 name: preload-panel
 description: >
-  在 DSH 里首次装载 ascend-sleuth 面板包，或「装了但 tab 不出现」时用：
-  跑一条只读快检，按它报的选路装包、验证、排障。日常同步代码后不用调；agent 直接 read 本文件、不走 skill 工具。
+  在 DSH 里手动装载 ascend-sleuth 面板包（安装器自动装被跳过或需要重装时），或「装了但 tab 不出现」时用：
+  跑一条只读快检，按它报的选路装包、验证、排障。安装器自动装与日常同步代码后都不用调；agent 直接 read 本文件、不走 skill 工具。
 disable-model-invocation: true
 ---
 
 # Preload Panel
 
-> **本地执行说明**：本 skill 标记 `disable-model-invocation`（只在首次装载或排障时用，日常会话不为它付常驻面）——skill 工具加载会报 "not available for model invocation"，这是预期。用户明确要求装面板或问「tab 怎么不出现」时，agent 直接 `read` 本文件按流程走即可；或用户输入 `/preload-panel` 直接触发。
+> **本地执行说明**：本 skill 标记 `disable-model-invocation`，只在手动装载或排障时用，日常会话不为它付常驻面。skill 工具加载会报 "not available for model invocation"，这是预期。`scripts/install.py` 在检测到 DSH Desktop 时会自动按路由三（自带命令行）或路由四（运行中实例接口）装七个默认包。只有安装器跳过、要手动重装或排障时才需要读本文件。用户明确要求装面板或问「tab 怎么不出现」时，agent 直接 `read` 本文件按流程走即可；或用户输入 `/preload-panel` 直接触发。
 
 DSH 会话中加载可视化面板、诊断状态条、诊断画布与实验台。常驻包把界面分成五处：会话里一个「诊断」tab
 （`conversation.view`，读这一单）；全库读数在整页「Ascend Sleuth」（`main` 的 keyed 条目 +
@@ -368,6 +368,11 @@ plugin_manager install_bundle(target: '<主检出绝对路径>/dsh-plugins/dsh-s
 `node scripts/panel_install.js --all --sync` 只对快照安装有意义：七个包各自比版本，不一致就换装，
 换装后要重启。link 安装下它比的是同一份磁盘版本，判不出 host 半新旧；结论按安装方式给。
 `--all` 决定处理哪几个包；不加时只处理面板包。
+
+**知识库页的一键更新**：Ascend Sleuth 整页 → 知识库页的「DSH 插件」块调 `scripts/plugins_sync.py`
+（与安装器同一份判定），显示七个包的汇总状态与逐包明细；有新增或落后包时给「安装/更新 DSH 插件」按钮。
+它按现有证据区分需完全退出并重开 DSH、刷新页面即可、判不出三档，并只在明确需要重启时保留待重启标记。
+旧面板包要先按下面的人工步骤更新一次，才有这个块。
 
 **开发者改面板源码**：先 bump `dsh-plugins/dsh-sleuth-panels/package.json` 的 version，再跑
 `node scripts/build_panel_bundle.js` 重建产物（版本号在构建时注入 `lib/client.js` 的

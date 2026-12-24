@@ -1,8 +1,8 @@
 // ev-panel host —— 自演进看板数据服务（EV 卡 / 容量 / 归因聚合 / timeline）
 // 用法：cordis_define kind:new → code.host 用本文件全文；code.client 用 panel-client.js 全文。
 // host 侧通过 shell 跑 scripts/ev_board_data.py 汇总 JSON（确定性逻辑在脚本，遵循原则二）。
-// 同一张 RPC 分发表也承载整页「Ascend Sleuth」知识库子页的三条端点
-// （`ascend-kb-sync-*`）：它们与自演进同属全库读数，数据同样全由脚本产出。
+// 同一张 RPC 分发表也承载整页「Ascend Sleuth」知识库子页的端点
+// （`ascend-kb-sync-*` 与 `ascend-plugins-*`）：它们与自演进同属全库读数，数据同样全由脚本产出。
 return {
   apply(ctx) {
     // **没有 fs 守卫**：本插件不读数据文件——数据全由 `shell` 跑 Python 脚本产出
@@ -33,6 +33,24 @@ return {
         return ''
       }
     })()
+    // 桌面版启动参数里带真实的 profile 目录（如 /Users/x/.dsh/profiles/desktop）。
+    // 子脚本拿它当 DSH_HOME/DSH_PROFILE：旧 harness.log 和旧 userData 目录都可能过期。
+    function scriptEnv() {
+      const env = { PYTHONIOENCODING: 'utf-8' }
+      try {
+        if (typeof process !== 'undefined' && Array.isArray(process.argv)) {
+          for (const arg of process.argv) {
+            const m = /^(.*)[\\/]profiles[\\/]([^\\/]+)[\\/]?$/.exec(String(arg))
+            if (m && /^[A-Za-z0-9._-]+$/.test(m[2]) && m[2] !== '.' && m[2] !== '..') {
+              env.DSH_HOME = m[1]
+              env.DSH_PROFILE = m[2]
+              break
+            }
+          }
+        }
+      } catch (e) { /* 动态沙箱里没有 process 时只传编码 */ }
+      return env
+    }
 
     function sessionCwds() {
       if (!sessions || typeof sessions.list !== 'function') return []
@@ -182,7 +200,7 @@ return {
           workdir: cwd,
           stdoutMaxBytes: 4 * 1024 * 1024, // EV 卡聚合 JSON 随库增长（实测 89KB），防截断
           // 面板按 UTF-8 读 stdout；钉住子进程编码，防脚本侧漏掉 UTF-8 输出（Windows GBK 管道）
-          env: { PYTHONIOENCODING: 'utf-8' },
+          env: scriptEnv(),
           // 只读脚本 → 跟随会话档位（与诊断面板同一规则：写死 workspace-write 会在受限令牌
           // runner 起不来子进程的机器上把看板一起堵死）
           ...(policy ? { sandboxPolicy: policy } : {}),
@@ -273,6 +291,17 @@ return {
     // 配置写 `.local/settings.json`，经 `pr_status.py --set-sync` 落盘。
     const KB_SYNC_SCRIPT = 'scripts/kb_sync.py'
     const PR_STATUS_SCRIPT = 'scripts/pr_status.py'
+    const PLUGINS_SYNC_SCRIPT = 'scripts/plugins_sync.py'
+    // 宿主进程启动时间（毫秒）：待重启标记写得比它晚，才算本进程还没重启过。
+    // 动态沙箱里没有 process 时退回 0（标记一直有效，宁可不自动清）。
+    const HOST_START_MS = (() => {
+      try {
+        if (typeof process !== 'undefined' && typeof process.uptime === 'function') {
+          return Date.now() - Math.round(process.uptime() * 1000)
+        }
+      } catch (e) { /* 退回 0 */ }
+      return 0
+    })()
 
     // 仓库根：判据取 `scripts/pr_status.py`（本机已有），**不拿 kb_sync.py 当判据**——
     // 同步脚本还没落地时仍要能列出远端、并给出「脚本缺失」的降级，而不是把整页报成
@@ -359,7 +388,7 @@ return {
           workdir: cwd,
           timeoutMs: timeoutMs || 20000,
           stdoutMaxBytes: 4 * 1024 * 1024,
-          env: { PYTHONIOENCODING: 'utf-8' },
+          env: scriptEnv(),
           ...(policy ? { sandboxPolicy: policy } : {}),
         }))
       } catch (e) {
@@ -849,6 +878,32 @@ return {
       }
     })
 
+    // DSH 插件状态与一键更新：判定与执行都在 scripts/plugins_sync.py（install.py 也调它）。
+    // 状态只读；apply 会写 DSH profile（插件登记）并在明确需要重启时写 .local/ 待重启标记。
+    async function runPluginsSync(sessionId, mode) {
+      const isApply = mode === 'apply'
+      const argv = (isApply ? '--apply --json --mark-restart' : '--status --json')
+        + ' --host-start-ms ' + String(HOST_START_MS)
+      const r = await runSyncScript(sessionId, PLUGINS_SYNC_SCRIPT, argv, isApply ? 180000 : 30000)
+      if (!r.ok) {
+        return { ok: false, code: r.code, message: r.message, cwd: r.cwd || null, detail: r.detail || '' }
+      }
+      const doc = syncDocOf(r) || {}
+      const env = syncEnvelopeError(doc)
+      if (env) return { ok: false, code: env.code, message: env.message, cwd: r.cwd || null, detail: '' }
+      return Object.assign({ ok: true, cwd: r.cwd || null }, doc)
+    }
+
+    const pluginsStatusDisposer = harness.handle('ascend-plugins-status', async (args) => {
+      const sessionId = args && args.sessionId ? String(args.sessionId) : null
+      return runPluginsSync(sessionId, 'status')
+    })
+
+    const pluginsApplyDisposer = harness.handle('ascend-plugins-apply', async (args) => {
+      const sessionId = args && args.sessionId ? String(args.sessionId) : null
+      return runPluginsSync(sessionId, 'apply')
+    })
+
     return () => {
       if (handleDisposer) handleDisposer()
       if (sampleActionDisposer) sampleActionDisposer()
@@ -858,6 +913,8 @@ return {
       if (kbMergeDisposer) kbMergeDisposer()
       if (kbSaveDisposer) kbSaveDisposer()
       if (kbIdentityDisposer) kbIdentityDisposer()
+      if (pluginsStatusDisposer) pluginsStatusDisposer()
+      if (pluginsApplyDisposer) pluginsApplyDisposer()
     }
   },
 }
