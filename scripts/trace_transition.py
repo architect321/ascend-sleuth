@@ -44,6 +44,8 @@ import json
 import os
 import re
 import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -62,7 +64,7 @@ from _yaml import load_text  # noqa: E402
 from exec_log_path import log_lock, resolve_traces  # noqa: E402
 
 TOUCHED = {"status", "ending", "resolved_at", "updated_at", "stop_reason", "transitions",
-           "sedimented", "sediment_candidates", "summary", "severity", "fix_emitted",
+           "sedimented", "sediment_history", "sediment_candidates", "summary", "severity", "fix_emitted",
            # 三段时间线 + 修订记录（--field content）：写入口允许改，verify_untouched
            # 不能把它们判成越权改动。
            "incident_env", "incident_timeline", "failure_process", "upstream_timeline",
@@ -812,6 +814,57 @@ def _present(doc: dict, field: str) -> bool:
 
 
 # ── 主流程 ──────────────────────────────────────────────────────────────────
+# 外置模式的写入器（dsh-plugins/dsh-sleuth-trace-offload/py/trace_offload_store.py）
+# 按会话持有 traces/.offload-locks/<stem>.lock。这里必须拿同一把锁：只拿
+# .transition-write 时两边各写各的，后台重算会覆盖刚写好的 sedimented。
+# 目录锁的取法、等待与过期清理和写入器的 _lock_path/_acquire_lock 保持一致。
+OFFLOAD_LOCK_DIR = ".offload-locks"
+OFFLOAD_LOCK_WAIT_SEC = 20.0
+OFFLOAD_LOCK_STALE_SEC = 120.0
+
+
+def _rmtree_small(directory: Path) -> None:
+    for entry in directory.iterdir():
+        if entry.is_file():
+            entry.unlink(missing_ok=True)
+    try:
+        directory.rmdir()
+    except OSError:
+        pass
+
+
+def offload_lock_path(traces: Path, sid: str) -> Path:
+    directory = traces / OFFLOAD_LOCK_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{sid}.lock"
+
+
+@contextmanager
+def offload_session_lock(traces: Path, sid: str):
+    """与后台写入器互斥的按会话写锁；等不到或清理失败时都如实报错。"""
+    lock = offload_lock_path(traces, sid)
+    deadline = time.time() + OFFLOAD_LOCK_WAIT_SEC
+    while True:
+        try:
+            os.mkdir(lock)
+            (lock / "pid").write_text(str(os.getpid()), encoding="utf-8")
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > OFFLOAD_LOCK_STALE_SEC:
+                    _rmtree_small(lock)
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.time() > deadline:
+                raise Fail("E_IO", f"等不到 trace 写锁：{lock}（后台写入器可能仍在写，稍后重试）")
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        _rmtree_small(lock)
+
+
 def apply_transition(root: Path, traces: Path, sid: str, args) -> dict:
     """锁必须包住「读 → CAS → 生成 → 写 → 校验」整段。
 
@@ -827,7 +880,8 @@ def apply_transition(root: Path, traces: Path, sid: str, args) -> dict:
         if not held:
             raise Fail("E_IO", "写锁不可用：本机既没有 fcntl 也没有 msvcrt，"
                               "拒绝在不加锁的情况下写状态")
-        return _apply_locked(root, traces, sid, args)
+        with offload_session_lock(traces, sid):
+            return _apply_locked(root, traces, sid, args)
 
 
 def _apply_locked(root: Path, traces: Path, sid: str, args) -> dict:
@@ -870,9 +924,30 @@ def _apply_locked(root: Path, traces: Path, sid: str, args) -> dict:
     elif args.field == "sedimented":
         if not args.state:
             raise Fail("E_SCHEMA", "需要一个 --state", requirements=["sedimented.state"])
+        allowed = set(vocab.get("sedStates") or []) or {"none", "submitted", "knowledge", "archived"}
+        if args.state not in allowed:
+            raise Fail("E_SCHEMA", f"sedimented.state={args.state!r} 不在词表里", requirements=sorted(allowed))
+        previous = doc.get("sedimented") if isinstance(doc.get("sedimented"), dict) else {}
+        before_state = str(previous.get("state") or "none")
+        before_case = str(previous.get("case_id") or "")
+        before_inbox = str(previous.get("inbox_path") or "")
+        after_case = "" if args.state == "none" else str(args.case_id or before_case)
+        after_inbox = "" if args.state == "none" else str(args.inbox_path or before_inbox)
+        stamp = now_iso()
         block = sedimented_block(doc, args.state, args.case_id or "", args.inbox_path or "")
         new_text = put_block(text, "sedimented", block)
-        new_text = put_block(new_text, "updated_at", scalar_block("updated_at", now_iso()))
+        new_text = put_block(new_text, "updated_at", scalar_block("updated_at", stamp))
+        if (before_state, before_case, before_inbox) != (args.state, after_case, after_inbox):
+            history = [row for row in (doc.get("sediment_history") or []) if isinstance(row, dict)]
+            entry = {"at": stamp, "from": before_state, "to": str(args.state),
+                     "by": str(getattr(args, "by", "cli") or "cli"),
+                     "source": str(getattr(args, "source", "cli") or "cli")}
+            if after_case:
+                entry["case_id"] = after_case
+            if after_inbox:
+                entry["inbox_path"] = after_inbox
+            history.append(entry)
+            new_text = put_block(new_text, "sediment_history", list_block("sediment_history", history))
         before = doc
     else:
         derived = derive(doc, set())
