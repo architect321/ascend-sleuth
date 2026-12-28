@@ -1,0 +1,72 @@
+id: mindspeed-bridge-autoload
+type: software-fact
+title: MindSpeed-Bridge 非侵入式加载时机——.pth 只在 AutoBridge 调用时加载模型适配，run_recipe 才加载 recipe 与 step
+summary: "MindSpeed-Bridge 加载分两处：调用 AutoBridge 工厂方法时才加载 *_bridge.py/*_provider.py 并启用 MindSpeed；run_recipe 启动时才加载 recipe、收集 *_step.py。模型未适配或 step 找不到时看这条。"
+sources:
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/feature/autoload_installer.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb92273be20831bcf7b010dfc3caf019e8（2026-12-28）：§1 总体流程、§4 AutoBridge 调用、§5 run_recipe 调用、§6 初始化函数；26.2 分支同文件仅空白差异"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/runtime/autoload.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：autoload.py:39,41,88-99,150-173；26.2 分支 4e7beb6d 与 26.3 分支 562999d1 代码一致（仅版权头差异）"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/runtime/build_backend.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：build_backend.py:55-69 生成 mindspeed_bridge_auto_register.pth"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/runtime/plugin_scanner.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：plugin_scanner.py:91 按 _bridge / _provider 后缀扫描"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/runtime/entrypoints/steps.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：steps.py:38-67 从 *_step.py 收集 forward_step / STEP_FUNCTIONS"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/scripts/training/run_recipe.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：委托上游 run_recipe.py 并收集 MindSpeed step"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+
+applies_to:
+  frameworks: [MindSpeed-Bridge]
+  platforms: [A2-910B, A3-910C, A5-950]
+  categories: [interrupt]
+  versions:
+    mindspeed_bridge: master / 26.2.0_v0.5.0 / 26.3.0_v0.5.0
+
+related_references: [mindspeed-bridge-compat, mindspeed-bridge-startup-faults]
+
+status: active
+last_verified: 2026-12-29
+
+content:
+  claim: >-
+    MindSpeed-Bridge 以非侵入式方式接入 Megatron-Bridge：pip 安装时由 runtime/build_backend.py 生成
+    `mindspeed_bridge_auto_register.pth`，Python 启动时只安装对 `megatron.bridge.models.conversion.auto_bridge`
+    的导入监听，不修改上游源码。首次调用 `AutoBridge.from_hf_pretrained()` 或 `AutoBridge.from_hf_config()`
+    时才启用 MindSpeed adaptor，并加载文件名以 `_bridge.py` 或 `_provider.py` 结尾的模型适配模块；
+    `mindspeed_bridge.models` 顶层包不导入具体模型，模型实现与 `*_step.py` 也不在这里加载。
+    训练入口 `torchrun --module mindspeed_bridge.scripts.training.run_recipe` 启动时另走一条链：
+    加载 MindSpeed-Bridge 的 recipes，扫描 `mindspeed_bridge/models/<model>/<model>_step.py` 合并进上游
+    `STEP_FUNCTIONS`，再委托上游 Megatron-Bridge 的 `run_recipe.py`。step 模块默认以文件名作为
+    `--step_func` 的值、函数名须为 `forward_step`，否则用 `STEP_FUNCTIONS = {"<name>": <fn>}` 显式映射。
+    普通 Python 程序、直接调用 AutoBridge 或运行 `compare.py` 都不会扫描 `*_step.py`。
+  evidence: >-
+    docs/zh/feature/autoload_installer.md：§1「`.pth`只监听AutoBridge，不负责训练入口」；§4「首次调用AutoBridge工厂方法时，
+    runtime会加载文件名以`_bridge.py`或`_provider.py`结尾的模型适配模块……模型实现和`*_step.py`不会在这里加载」；
+    §5「step收集只发生在这条入口链路中。安装MindSpeed Bridge、启动普通Python、调用AutoBridge或运行`compare.py`
+    都不会扫描`*_step.py`」；§6 初始化函数表。源码：runtime/autoload.py:39 定义
+    `_AUTO_BRIDGE_MODULE = "megatron.bridge.models.conversion.auto_bridge"`，:41 定义
+    `_AUTOBRIDGE_FACTORIES = ("from_hf_config", "from_hf_pretrained")`，:88-99 的 `_patch_auto_bridge`
+    只替换这两个 classmethod，:150-173 的 `_install_hook` / `_bootstrap` 只安装导入监听；
+    runtime/build_backend.py:55,61-69 生成 `mindspeed_bridge_auto_register.pth`；
+    runtime/plugin_scanner.py:91 按 `_bridge` / `_provider` 后缀扫描模型适配模块；
+    runtime/entrypoints/steps.py:38-67 从 `*_step.py` 收集 `forward_step` 或显式 `STEP_FUNCTIONS` 并合并。
+    三个分支（master d0f6fcfb / 26.2.0_v0.5.0 4e7beb6d / 26.3.0_v0.5.0 562999d1）上述 runtime 代码一致。

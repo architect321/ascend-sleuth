@@ -103,7 +103,8 @@ gates:
       - when: has_data
         action: >-
           按产物选读法：先确认配置与数据本身没读错（config 检查、数据加载面），再看单步比对与
-          编译期精度预检，长跑看趋势、异常值看 response anomaly；可视化只用来定位可疑层，
+          编译期精度预检，长跑看趋势、异常值看 response anomaly；权重转换（HF↔Megatron）
+          后的前向一致性用 compare_hf_and_megatron 做单步输出比对；可视化只用来定位可疑层，
           结论仍要回到数值
         refs:
           - msprobe-config-check
@@ -121,6 +122,7 @@ gates:
           - verl-cross-validation
           - verl-probs-diff-monitoring
           - verl-uwc-weight-consistency
+          - compare-hf-and-megatron
       - when: no_data
         action: 不展开分析路径——回到本 category 的采集探询（precision-data 闸门）
         refs:
@@ -258,6 +260,22 @@ gates:
           - npu-smi-950-device-ops
     caveat_refs:
       - msprobe-tool-side-effect-fault-patterns   # 工具介入改变时序——先排除工具副作用再下结论
+
+  - id: framework-registration-check
+    category: interrupt
+    kind: conditional
+    trigger: >-
+      框架为 MindSpeed-Bridge，候选指向模型适配 / 插件 / 配方导入或注册失败，
+      或需确认联合环境是否装好（哪些 adaptor / bridge / provider / recipe 能导入）
+    question: null
+    branches:
+      - when: gap
+        action: >-
+          在目标机联合环境里独立进程运行 `mindspeed-bridge-register`，读三项布尔结果与
+          plugin_errors：失败项按模块名与 traceback 定位缺包、版本不配套或导入顺序问题；
+          命令本身只打印结果、不因失败项退出非 0，别只看退出码
+        refs:
+          - mindspeed-bridge-register
 
   - id: source-location
     categories: [interrupt, precision, performance]

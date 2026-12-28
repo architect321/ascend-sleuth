@@ -1,0 +1,47 @@
+id: ascend-gdn-api-constraints
+type: software-fact
+title: Ascend GDN 调用约定——fla_npu.ops.ascendc 入口、recompute_w_u_fwd 更名与 npu_causal_conv1d 形状约束
+summary: "fla_npu v26.9.0 起 GDN 算子走 fla_npu.ops.ascendc（不再注册 torch.ops.npu.*），recompute_wu_fwd 更名 recompute_w_u_fwd；npu_causal_conv1d 三维输入报 aclnnStatus=561002。"
+sources:
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/feature/ascend_gdn.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb92273be20831bcf7b010dfc3caf019e8（2026-12-28）：「step2:算子编译与 WHL 包安装」「注意事项」「调用约定（v26.9.0 起）」；与 26.3.0_v0.5.0 分支（562999d1）同文"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+
+applies_to:
+  frameworks: [MindSpeed-Bridge, flash-linear-attention-npu]
+  platforms: [A2-910B, A3-910C, A5-950]
+  categories: [interrupt, performance]
+  versions:
+    mindspeed_bridge: master / 26.3.0_v0.5.0
+    fla_npu: ">= v26.9.0"
+    torch_npu: "2.7.1 >= post5 / 2.8.0 >= post5 / 2.9.0 >= post3 / 2.10.0 >= post2"
+
+related_references: [ascend-gdn-version-requirements]
+
+status: active
+last_verified: 2026-12-29
+
+content:
+  claim: >-
+    `fla_npu` v26.9.0 起 GDN 自定义算子统一从 `fla_npu.ops.ascendc` 调用（`from fla_npu.ops import ascendc`），
+    `torch.ops.npu.*` 不再随 `import fla_npu` 注册；`recompute_wu_fwd` 统一更名为 `recompute_w_u_fwd`。
+    编译算子时用 `FLA_NPU_SOC` 指定芯片（默认 `ascend910b`，可选 `ascend910b` / `ascend910_93` / `Ascend950`），
+    可用 `FLA_NPU_OPS` 只编 GDN 相关算子（含 `recompute_w_u_fwd`），`python scripts/build_wheel.py` 的 wheel
+    产物输出到 `dist/`；安装后可用 `from fla_npu.ops import ascendc` 逐个检查 `recompute_w_u_fwd`、
+    `chunk_gated_delta_rule_fwd_h`、`chunk_fwd_o`、`chunk_bwd_dv_local`、`chunk_gated_delta_rule_bwd_dhu`、
+    `chunk_bwd_dqkwg`、`prepare_wy_repr_bwd_da`、`prepare_wy_repr_bwd_full` 属性是否存在。
+    `npu_causal_conv1d` 在变长场景（传入 `query_start_loc`）要求输入为 `(T, D)` 二维且必须同时提供
+    `cache_indices`；传入三维输入会被 aclnn 拒绝（`aclnnStatus=561002`）。若 AscendC 算子未正确安装或注册，
+    开启 Ascend GDN 后可能触发运行时错误；算子编译需指定具体芯片型号，芯片不匹配会导致编译失败。
+  evidence: >-
+    docs/zh/feature/ascend_gdn.md「step2:算子编译与 WHL 包安装」：「v26.9.0 起 run 包已内嵌进 wheel……」
+    「FLA_NPU_SOC 指定目标芯片型号，可选值如下（默认 ascend910b）：ascend910b：Atlas A2训练系列产品；
+    ascend910_93：Atlas A3训练系列产品；Ascend950：Ascend 950PR&950DT系列产品」「可选：只编译 GDN 相关算子。
+    注意 v26.9.0 起 recompute_wu_fwd 统一更名为 recompute_w_u_fwd」「v26.9.0 起统一从 fla_npu.ops.ascendc 调用，
+    torch.ops.npu.* 不再随 import fla_npu 注册」「若 AscendC 算子未正确安装或注册，在开启 Ascend GDN 后可能会触发
+    运行时错误」「算子编译需指定具体芯片型号，芯片不匹配会导致编译失败」；「调用约定（v26.9.0 起）」：「个别算子对
+    入参组合有额外约束。例如 npu_causal_conv1d 在变长场景（传入 query_start_loc）要求输入为 (T, D) 二维、且必须
+    同时提供 cache_indices；传入三维输入会被 aclnn 拒绝（aclnnStatus=561002）」。master（d0f6fcfb）与
+    26.3.0_v0.5.0（562999d1）同文。

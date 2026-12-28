@@ -1,0 +1,49 @@
+id: ascend-gdn-version-requirements
+type: software-fact
+title: Ascend GDN 版本要求——开启 use_ascend_gdn 前的 TorchNPU / CANN / triton-ascend / fla_npu 配套
+summary: "开启 MindSpeed-Bridge 的 model.use_ascend_gdn=True 前需核对：fla_npu ≥ v26.9.0、TorchNPU 补丁级下限、CANN ≥ 8.5.2（推荐 9.1.0）、triton-ascend 在 CANN 9.x ≥ 3.2.1；跨版本组合多表现为运行时错误。"
+sources:
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/feature/ascend_gdn.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb92273be20831bcf7b010dfc3caf019e8（2026-12-28）：「使用前提（可选步骤）」「注意事项」「版本配套与排障」；与 26.3.0_v0.5.0 分支（562999d1）同文；26.2.0_v0.5.0 分支为旧口径（fla_npu v26.1.0），不覆盖"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/install_guide.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：安装前准备中对 fla_npu 的可选依赖说明"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+
+applies_to:
+  frameworks: [MindSpeed-Bridge, flash-linear-attention-npu]
+  platforms: [A2-910B, A3-910C, A5-950]
+  categories: [interrupt, performance]
+  versions:
+    mindspeed_bridge: master / 26.3.0_v0.5.0
+    torch_npu: "2.7.1 >= post5 / 2.8.0 >= post5 / 2.9.0 >= post3 / 2.10.0 >= post2"
+    cann: ">= 8.5.2（推荐 9.1.0）"
+    triton_ascend: "CANN 8.x >= 3.2.0；CANN 9.x >= 3.2.1"
+    fla_npu: ">= v26.9.0"
+
+related_references: [ascend-gdn-api-constraints, mindspeed-bridge-compat]
+
+status: active
+last_verified: 2026-12-29
+
+content:
+  claim: >-
+    仅当模型含 GDN（Gated Delta Net）线性注意力且训练脚本开启 `model.use_ascend_gdn=True` 时才需要安装
+    AscendC 自定义算子包 `fla_npu`（flash-linear-attention-npu），要求 `fla_npu` ≥ v26.9.0。开启前需核对：
+    TorchNPU 版本不低于 `2.7.1` post5、`2.8.0` post5、`2.9.0` post3、`2.10.0` post2（低于补丁下限时 GDN
+    相关算子异常）；CANN ≥ 8.5.2（推荐 9.1.0），且 toolkit 与机型对应的 ops 包必须同时安装；
+    triton-ascend 在 CANN 8.x 需 ≥ 3.2.0、在 CANN 9.x 需 ≥ 3.2.1（3.2.0 在 CANN 9.1.0 上 JIT 编译会失败）。
+    跨版本组合往往表现为运行时错误而非安装报错。
+  evidence: >-
+    docs/zh/feature/ascend_gdn.md「使用前提（可选步骤）」：「仅当需要在训练中开启 Ascend GDN（`model.use_ascend_gdn=True`）时，
+    才需要执行本章的编译步骤；未开启该特性时无需安装 `fla_npu`」，「git checkout v26.9.0」；
+    「注意事项」：「为避免已知精度问题，请使用配套的TorchNPU版本：`2.7.1 ≥ post5`、`2.8.0 ≥ post5`、`2.9.0 ≥ post3`、`2.10.0 ≥ post2`」；
+    「版本配套与排障」表：CANN ≥ 8.5.2（推荐 9.1.0）「toolkit 与机型对应的 ops 包必须同时安装」；
+    triton-ascend「CANN 8.x ≥ 3.2.0；CANN 9.x ≥ 3.2.1」「3.2.0 在 CANN 9.1.0 上 JIT 编译会失败」；
+    flash-linear-attention-npu「≥ v26.9.0」。install_guide.md「使用前提」注：仅当模型包含 GDN 且开启
+    `model.use_ascend_gdn=True` 时才需要额外安装 `fla_npu`。26.2.0_v0.5.0 分支文档仍基于 fla_npu v26.1.0，
+    本词条不覆盖 26.2 分支。

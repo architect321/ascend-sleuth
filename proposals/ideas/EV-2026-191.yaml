@@ -1,0 +1,63 @@
+id: EV-2026-191
+layer: L2
+target_component: skills/diagnose/references/collect-gates.yaml
+title: MindSpeed-Bridge 两个工具词条接入诊断闸门——register 自检与 HF/Megatron 比对
+status: validated
+authorization: auto
+dimension: evolvability
+supersedes: []
+superseded_by: null
+created_at: 2026-12-28
+source_signals:
+- signal: coverage_gap
+  evidence: 首次导入 MindSpeed-Bridge 词条；mindspeed-bridge-register 与 compare-hf-and-megatron 声明了 category，若不挂闸门则永不进入诊断上下文（tool 词条没有别的入口）
+  trajectory:
+  - references/tools/mindspeed-bridge-register.yaml
+  - references/tools/compare-hf-and-megatron.yaml
+hypothesis: 将两个工具词条分别挂进对应类别的闸门后，verify_references 的覆盖环通过，诊断在 MindSpeed-Bridge 模型适配/注册失败与 HF↔Megatron 权重转换精度比对场景下能取到对应命令。
+predicted_effect:
+  metric: 两个 tool 词条在 collect-gates.yaml 的闸门引用数
+  from: 0（新词条尚无闸门入口）
+  to: 2（register 在 interrupt 类 framework-registration-check 的 branches[].refs；compare 在 precision-analysis-tools 的 has_data 分支 refs）
+  measure:
+    command: python -c "import yaml,sys; d=yaml.safe_load(open('skills/diagnose/references/collect-gates.yaml',encoding='utf-8')); gs={g['id']:g for g in d['gates']}; a=any('mindspeed-bridge-register' in ((b.get('refs') or [])) for b in gs.get('framework-registration-check',{}).get('branches',[])); b=any('compare-hf-and-megatron' in ((br.get('refs') or [])) for br in gs.get('precision-analysis-tools',{}).get('branches',[])); print(a and b); sys.exit(0 if a and b else 1)"
+    expect_exit: 0
+    expect_stdout: 'True'
+validation:
+  method: metrics_compare
+  baseline: 绑定前两个 tool 词条声明了 category 却不在任何闸门分支里，verify_references 的覆盖环应报红
+  success_criteria: verify_references.py --check 通过，且 measure 输出 True、退出码 0（解析 YAML 后确认两个 id 都在 branches[].refs 里）
+  rollback: 从 collect-gates.yaml 删除 framework-registration-check 闸门与 precision-analysis-tools 中的 compare-hf-and-megatron 引用即可整体回退
+gate:
+  condition: 诊断进入 MindSpeed-Bridge 模型适配/注册失败，或 HF↔Megatron 权重转换精度比对场景时
+risk: low
+principle_refs:
+- 2
+- 8
+actual_cost:
+  tokens: 0
+  source: estimate
+  note: 内容导入随同 PR，模型成本未单独计量；0 表示未计量，不是零成本
+decisions:
+- who: agent
+  when: '2026-12-29'
+  type: proposal
+  conclusion: 新词条导入时一并接入闸门：register 自检挂新 conditional 闸门 framework-registration-check（类别 interrupt）； compare_hf_and_megatron 挂 precision-analysis-tools 的 has_data 分支。
+- who: agent
+  when: '2026-12-29'
+  type: action
+  conclusion: 在 skills/diagnose/references/collect-gates.yaml 新增 framework-registration-check 闸门（branches[].refs 含 mindspeed-bridge-register），并在 precision-analysis-tools 的 has_data 分支 refs 增加 compare-hf-and-megatron、 动作描述补权重转换后的前向一致性比对。
+- who: agent
+  when: '2026-12-29'
+  type: eval
+  conclusion: measure 命令实测输出 True、退出码 0；verify_references.py --check 通过；verify_proposals.py --check 通过。
+- who: agent
+  when: '2026-12-29'
+  type: decision
+  conclusion: 采纳（validated）：改动只新增闸门与一行引用，不动已有分支顺序；回退只删新增项；真实取用情况留给后续 trace 的 reference_lookup 统计。
+measure_evidence:
+- at: '2026-12-29T00:47:31'
+  command: python -c "import yaml,sys; d=yaml.safe_load(open('skills/diagnose/references/collect-gates.yaml',encoding='utf-8')); gs={g['id']:g for g in d['gates']}; a=any('mindspeed-bridge-register' in ((b.get('refs') or [])) for b in gs.get('framework-registration-check',{}).get('branches',[])); b=any('compare-hf-and-megatron' in ((br.get('refs') or [])) for br in gs.get('precision-analysis-tools',{}).get('branches',[])); print(a and b); sys.exit(0 if a and b else 1)"
+  verdict: PASS
+  exit_code: 0
+  version: 7e733b7e

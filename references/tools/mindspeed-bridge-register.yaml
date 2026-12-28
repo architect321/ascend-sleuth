@@ -1,0 +1,51 @@
+id: mindspeed-bridge-register
+type: tool
+title: mindspeed-bridge-register——MindSpeed-Bridge 联合环境安装自检（一次检查 adaptor / 模型适配 / recipe 注册）
+summary: "安装 MindSpeed-Bridge 后跑 `mindspeed-bridge-register`：独立进程依次尝试启用 MindSpeed、加载全部 bridge/provider 与 recipe，打印三项布尔结果与 plugin_errors，用于定位联合环境导入失败。"
+sources:
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/feature/autoload_installer.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb92273be20831bcf7b010dfc3caf019e8（2026-12-28）：§6 安装诊断命令；26.2/26.3 分支同文件仅空白差异"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/setup.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：setup.py:92-93 console_scripts 入口"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/runtime/auto_register.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：auto_register.py:51-77 诊断入口与打印内容；26.2/26.3 分支代码一致（仅版权头差异）"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+
+applies_to:
+  frameworks: [MindSpeed-Bridge]
+  platforms: [A2-910B, A3-910C, A5-950]
+  categories: [interrupt]
+  versions:
+    mindspeed_bridge: master / 26.2.0_v0.5.0 / 26.3.0_v0.5.0
+
+related_references: [mindspeed-bridge-autoload, mindspeed-bridge-startup-faults]
+
+status: active
+last_verified: 2026-12-29
+
+content:
+  tool_name: "mindspeed-bridge-register（MindSpeed-Bridge 安装诊断命令）"
+  invocation: >-
+    安装 MindSpeed-Bridge 后，在已备好 MindSpeed、Megatron-LM、Megatron-Bridge 联合依赖的环境中直接运行
+    `mindspeed-bridge-register`（console_scripts 入口 `mindspeed_bridge.runtime.auto_register:main`）。
+    它在独立进程中依次调用 `register_mindspeed_adaptor(strict=False)`、`register_model_plugins(strict=False)`、
+    `register_recipe_plugins(strict=False)`，先打印 `MindSpeed-Bridge runtime auto-registration status:` 与
+    三项布尔结果，再打印状态字典。
+  commands:
+    check_all: "mindspeed-bridge-register"
+    read_output: "输出两段：第一段 {mindspeed_adaptor, model_plugins, recipe_plugins}（bool）；第二段 get_status() = {mindspeed_adaptor: ADAPTOR_REGISTERED_BY_RUNTIME, registered_model_plugins: [...], registered_recipe_plugins: [...], plugin_errors: {模块名: traceback 文本}}"
+  output_meaning:
+    - "第一段三项布尔结果分别对应 MindSpeed adaptor 启用、模型 bridge/provider 加载、recipe 加载；任一项为 False 时列出失败模块与完整 traceback 的 plugin_errors 是定位依据"
+    - "状态字典的 registered_model_plugins / registered_recipe_plugins 列出已成功注册的模型与 recipe 模块；plugin_errors 为空表示本轮没有导入失败记录"
+  pitfalls:
+    - "这是「一次检查全部」的独立进程诊断，不属于 AutoBridge 或 run_recipe 的正常调用链，业务代码不应调用它"
+    - "入口对三项都传 strict=False，失败项被记入 plugin_errors 而不中断；main() 只打印结果、不因失败项退出非 0，判断环境是否可用要读布尔结果与 plugin_errors，不能只看退出码"
+    - "文档说明 CI 的 runtime UT 用 mock 模块验证扫描规则、注册顺序、step 合并和错误记录，不要求 NPU 环境；安装后的联合环境仍应实际运行本命令检查真实依赖和模型模块能否导入"
