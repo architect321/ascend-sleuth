@@ -939,6 +939,14 @@ async function mount(mode, options) {
     ;(payload.recent || []).forEach(patch)
     ;(payload.all || []).forEach(patch)
   }
+  if (opts.rowOrigin) {
+    const patch = (item) => {
+      if (item) item.origin = opts.rowOrigin
+    }
+    patch(payload.bound)
+    ;(payload.recent || []).forEach(patch)
+    ;(payload.all || []).forEach(patch)
+  }
   if (opts.noDirectWrite) {
     payload.hostWrites = []
   }
@@ -1609,7 +1617,7 @@ process.stdout.write('诊断状态条 · 渲染冒烟\n')
   expect('复核：没有 other_way 回报时不出动作', !findButton(menu, '复核回报'), menu.text.slice(-400))
   click(findButton(menu, '产出 / 修订定位报告'))
   expect('报告指令：带模板、读者标准与自检', t.lastDraft().includes('report-template.md')
-    && t.lastDraft().includes('读者不重读 trace') && t.lastDraft().includes('report_lint.py'), t.lastDraft())
+    && t.lastDraft().includes('读者不重读 trace') && t.lastDraft().includes('正文和图表不用实验组号') && t.lastDraft().includes('report_lint.py'), t.lastDraft())
 }
 
 {
@@ -3117,7 +3125,7 @@ if (process.env.SCP_HTML_OUT) {
   const call = t.rpcCalls.slice(before).filter((item) => item.endpoint === 'copilot-pr-target').pop()
   view = await t.settle()
   expect('查合入失败：批次条走 check-all', call && call.args && call.args.action === 'check-all', JSON.stringify(call && call.args))
-  expect('查合入失败：给出原因', view.text.includes('查合入没有全部成功') && view.text.includes('没配 token'), view.text.slice(-300))
+  expect('查合入失败：给出原因', view.text.includes('部分 PR 已标为「未确认」') && view.text.includes('没配 token'), view.text.slice(-300))
   expect('查合入失败：未映射码不给裸枚举', view.text.includes('平台适配器不可用') && !view.text.includes('E_PLATFORM'), view.text.slice(-300))
 }
 
@@ -3469,7 +3477,7 @@ function rowText(view, prNumber) {
   click(findButton(view, '查全部合入状态'))
   view = await t.settle()
   expect('批次查合入写失败：给整批指令', view.text.includes('python3 scripts/pr_status.py --root . --check-all'), view.text.slice(-500))
-  expect('批次查合入写失败：不当部分失败提示', !view.text.includes('查合入没有全部成功'), view.text.slice(-400))
+  expect('批次查合入写失败：不当部分失败提示', !view.text.includes('部分 PR 已标为「未确认」'), view.text.slice(-400))
   expect('批次查合入写失败：带已查到的状态', view.text.includes('平台已经查到：' + batchDraft.key + ' 已合入'), view.text.slice(-500))
 }
 
@@ -3784,6 +3792,50 @@ function rowText(view, prNumber) {
 }
 
 {
+  // 事后整理单（origin: retrospective）：挂「事后整理」徽标，收尾表单说明不要求补诊断事件。
+  const tBadge = await mount('recent', { rowOrigin: 'retrospective' })
+  const titleBtn = findNode(tBadge.view(), (node) => node.type === 'button' && node.props
+    && node.props['aria-label'] && node.props['aria-label'].startsWith('诊断工作台：'))
+  click(titleBtn)
+  const badgeView = await tBadge.settle()
+  expect('事后整理：工作台详情挂「事后整理」徽标', badgeView.text.includes('事后整理'), badgeView.text.slice(0, 700))
+  const t = await mount('recent', { rowOrigin: 'retrospective' })
+  let view = t.view()
+  click(findAria(view, '更多操作'))
+  view = await t.settle()
+  click(findButton(view, '不再跟进'))
+  view = await t.settle()
+  expect('事后整理：收尾表单说明不要求补诊断事件、不计入诊断统计',
+    view.text.includes('不要求补诊断事件，不计入诊断统计'), view.text.slice(-400))
+}
+
+{
+  // 收尾校验未通过（E_GATE）：不套「写入失败：」，直接给校验结论与下一步提示。
+  const gate = {
+    ok: false, code: 'E_GATE',
+    message: '收尾校验未通过：缺结论事件（hit / miss / tier3）',
+    requirements: ['conclusion_event'],
+  }
+  const t = await mount('recent', {
+    prefs: { dockCollapsed: false, paletteFilter: 'all', pins: {} },
+    transitionResult: gate,
+  })
+  let view = t.view()
+  click(findAria(view, '更多操作'))
+  view = await t.settle()
+  click(findButton(view, '不再跟进'))
+  view = await t.settle()
+  const form = findNode(view, (node) => node.type === 'form')
+  form.props.onSubmit({ preventDefault() {} })
+  view = await t.settle()
+  expect('收尾校验：不套「写入失败：」前缀',
+    view.text.includes('收尾校验未通过：缺结论事件') && !view.text.includes('写入失败：收尾校验未通过'),
+    view.text.slice(-500))
+  expect('收尾校验：给出下一步提示（补事件或标 origin: retrospective）',
+    view.text.includes('下一步：') && view.text.includes('origin: retrospective'), view.text.slice(-600))
+}
+
+{
   // 面板被文件权限拒绝：给「生成指令」兜底。指令要交代 trace 文件、目标状态、CAS 指纹与
   // 要填的字段，并给一条可直接执行的命令（positional 是单号 stem，不是带 .yaml 的文件名）。
   // 点之前不填、点之后才进输入框，不自动发送。
@@ -3889,7 +3941,7 @@ function rowText(view, prNumber) {
   const t = await mount('recent')
   click(findToolbar(t.view()))
   const view = await t.settle()
-  expect('报告：没有报告时显示原句', view.text.includes('这单还没有人读报告。'), view.text.slice(-600))
+  expect('报告：没有报告时显示原句', view.text.includes('这次诊断还没有定位报告。'), view.text.slice(-600))
 }
 
 {

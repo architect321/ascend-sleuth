@@ -241,6 +241,9 @@
       const derived = (row && row.derived) || {}
       const extra = (row && row.extra) || {}
       const chips = []
+      if (row && row.origin === 'retrospective') {
+        chips.push({ key: 'retrospective', tone: 'idle', text: tr('chip.retrospective'), title: tr('chip.retrospectiveTitle') })
+      }
       if (row && row.activeCase) chips.push({ key: 'hit', tone: 'brand', text: tr('chip.hit', { id: row.activeCase }) })
       else if (derived.caseKind === 'none') chips.push({ key: 'miss', tone: 'idle', text: tr('chip.miss') })
       const sample = extra.sample || (row && row.sample)
@@ -269,7 +272,7 @@
     //（未覆盖与命中互斥，同一单只会出现其中之一）；
     // 错误态不经过这里——dock 的 error 分支整卡换 error tone，不走 chip。
     function dockChip(row, stale, onSample) {
-      const chips = identityChips(row, onSample).filter((chip) => chip.key !== 'excluded')
+      const chips = identityChips(row, onSample).filter((chip) => chip.key !== 'excluded' && chip.key !== 'retrospective')
       if (stale) chips.push({ key: 'stale', tone: 'warn', text: tr('chip.stale') })
       const order = ['feedback', 'stale', 'promote', 'reportReview', 'sediment', 'review', 'sample', 'miss', 'hit']
       for (const key of order) {
@@ -339,12 +342,15 @@
           title: [sample.id, ...(sample.reasons || []), ...(sample.duplicates || [])].filter(Boolean).join(' · '),
         })
       }
+      if (row.origin === 'retrospective') {
+        chips.push({ key: 'retrospective', tone: 'idle', text: tr('chip.retrospective'), title: tr('chip.retrospectiveTitle') })
+      }
       if (derived.upstreamPending) chips.push({ key: 'upstream', tone: 'idle', text: tr('chip.upstream') })
       if (row.activeCase) chips.push({ key: 'hit', tone: 'brand', text: tr('chip.hit', { id: row.activeCase }) })
       if (extra.excludedCases && extra.excludedCases.length) {
         chips.push({ key: 'excluded', tone: 'idle', text: tr('chip.excluded', { n: extra.excludedCases.length }) })
       }
-      return chips.slice(0, 4)
+      return chips.slice(0, 5)
     }
 
     function traceSource(row) {
@@ -438,9 +444,9 @@
 
     function reportDraft(row) {
       const reportFile = row.reportFile || (row.extra && row.extra.reportFile) || ('traces/' + row.sessionId + '.report.md')
-      return '为 ' + row.sessionId + ' 产出（或修订）人读定位报告 ' + reportFile
+      return '为 ' + row.sessionId + ' 撰写或修订定位报告 ' + reportFile
         + '：结构按 skills/diagnose/references/report-template.md，读者不重读 trace 也能复述结论与依据；结论逐条指回 trace 事件或证据文件，没证据的标「推测」；'
-        + '修订写在同一份文件的「修订记录」里。'
+        + '实验对比直接写各轮的配置和结果。正文和图表不用实验组号，未记录的条件不要猜。修订写在同一份文件的「修订记录」里。'
         + '写完跑 python3 scripts/report_lint.py ' + reportFile
         + '（来源 ' + traceSource(row) + '）'
     }

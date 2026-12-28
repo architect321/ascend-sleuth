@@ -1,8 +1,8 @@
 # ascend-sleuth Metrics
 
-本文是 metrics 机制的文档化解释（人读理解用），不是数据存储。中心仓自己的指标数据在 [`metrics/timeline.yaml`](../../metrics/timeline.yaml)（生成物；源是 `metrics/timeline.d/<期号>.yaml`，一期一个文件）；跨部署的现场读数在 [`metrics/field.yaml`](../../metrics/field.yaml)（生成物；源是 `metrics/field.d/<部署>-<时间>.yaml`）。机制文档只在机制变化时更新（指标定义、口径、流程），不随每期数据变动。
+要看中心仓每期的数据，查 [`metrics/timeline.yaml`](../../metrics/timeline.yaml)。它由 `metrics/timeline.d/<期号>.yaml` 汇总生成，每期一个源文件。要比较各部署现场的结果，查 [`metrics/field.yaml`](../../metrics/field.yaml)，来源是 `metrics/field.d/<部署>-<时间>.yaml`。
 
-读者是跑知识整理收尾、校准闸门、或要引用指标口径的人。只看面板趋势的人不必读。
+下面说明指标怎么算、何时更新，以及整理知识和调整检查条件时怎样使用。只有指标定义、统计范围或处理流程变化时才更新本文。
 
 ### 装完面板之后：指标为什么还是空的（记录不会自己长出来）
 
@@ -77,7 +77,7 @@ python3 scripts/build_entry_activity.py             # 重建生成物 metrics/en
 
 | 来源 | 谁产出 | 指标 |
 |---|---|---|
-| 诊断侧 | `trace_metrics.py`（读 `traces/*.yaml`） | 命中率、误诊率、路由准确率、归因比、按类命中、置信度分布、trace 完整性、Tier 3、反馈捕获、reference 引用/消费点、流程加载与跟随 |
+| 诊断侧 | `trace_metrics.py`（读 `traces/*.yaml`） | 命中率、误诊率、路由准确率、归因比、按类命中、置信度分布、trace 完整性、Tier 3、反馈捕获、reference 引用/消费点、流程加载与跟随；`origin: retrospective` 的事后整理 trace 不进这些诊断过程指标，被排除的条数单独报为 `retrospective_excluded`（现场读数的逐 session 计算同样跳过它们，条目侧反馈结算照旧计入） |
 | 结构侧 | `index_counts.py`（条数，现算）+ `index_read_cost.py`（读入成本，现算）+ `verify_references.py` | `case_total`、`reference_total`、`capacity_by_ns`（每格 `count` + `tok`；成本才是被治理的量）。一次诊断的读入账另有三个分项由 `index_read_cost.py` 现算（兜底视图 / 先验层 / 阶段二候选全文），体检的 `capacity_fallbacks` 取自它 |
 | 内容流程侧 | `log_skill_exec.py` → `tail_exec_log.py --summary` | `content_flow_runs`、`evolve_check_runs`、`evolve_check_no_signal` |
 | 现场读数 | `metrics_field.py`（读本机 `traces/`，按 session 汇成一台部署的全量累计快照）→ `build_field.py` 聚合 | 跨部署的命中率、误诊率、路由准确率（按部署分组、按周累计） |
