@@ -1,0 +1,64 @@
+id: mindspeed-bridge-startup-faults
+type: fault-pattern
+title: MindSpeed-Bridge 启动与并行配置故障（6 条）
+summary: MindSpeed-Bridge 启动故障：无日志 / 层数不被 PP 整除 / OOM / Invalid device ID / 找不到 megatron.bridge 或 run_recipe.py / EP 与并行配置非法；按现象查原因与处理
+sources:
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/FAQ.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb92273be20831bcf7b010dfc3caf019e8（2026-12-28）：问题 1–6；26.2/26.3 分支仅空白差异"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/quick_start.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：「启动微调」并行与全局 batch 整除约束"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/install_guide.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：「启动训练」的 Megatron-Bridge 根目录 / PYTHONPATH 要求"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/scripts/training/run_recipe.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：run_recipe.py:112-118 的 FileNotFoundError 文本"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+
+applies_to:
+  frameworks: [MindSpeed-Bridge]
+  platforms: [A2-910B, A3-910C, A5-950]
+  categories: [interrupt]
+  versions:
+    mindspeed_bridge: master / 26.2.0_v0.5.0 / 26.3.0_v0.5.0
+
+related_references: [mindspeed-bridge-compat, mindspeed-bridge-autoload, mindspeed-bridge-register]
+
+status: active
+last_verified: 2026-12-29
+
+content:
+  patterns:
+    - pattern: 没有生成运行日志文件
+      symptoms: ["没有生成运行日志文件"]
+      cause: 示例脚本通过 `mkdir -p ./logs` 把日志输出到 `./logs` 目录，启动训练的工作目录下没有创建 logs 文件夹，或脚本中 `| tee ./logs/xxx.log` 的重定向路径不对
+      fix: 确认启动训练的工作目录下已存在或已创建 `logs` 文件夹，并检查脚本中 `| tee ./logs/xxx.log` 的日志重定向路径
+    - pattern: 模型层数不能被流水线并行大小整除
+      symptoms: ["number of layers should be divisible by the pipeline parallel size"]
+      cause: 模型层数（`model.num_layers`）不能被流水线并行大小（Pipeline Parallelism，PP）整除
+      fix: 检查示例脚本中的 PP 配置与 `model.num_layers`，调整到可整除后重新启动
+    - pattern: 训练过程中 NPU 显存不足
+      symptoms: ["NPU out of memory (OOM)"]
+      cause: 单卡显存占用超出容量，当前 micro batch、序列长度、并行规模或重计算配置不足以容纳模型
+      fix: 减小 `micro_batch_size`、缩短 `seq_length`、调整并行规模（TP/PP/EP/CP）或开启重计算；同时确认当前硬件规格（单卡显存、NPU 数量）是否满足对应模型的训练要求
+    - pattern: 启动时报设备 ID 无效或 NPU 初始化失败
+      symptoms: ["Invalid device ID", "SetDevice failed", "NPU 初始化失败"]
+      cause: 当前可见 NPU 数量与启动参数不匹配，例如仅有 8 个 NPU 却使用 `--nproc_per_node=16`
+      fix: 检查 `npu-smi info` 输出，并确保示例脚本中的 `NPUS_PER_NODE × NNODES` 与实际设备数量一致
+    - pattern: 找不到 megatron.bridge 或无法定位上游 run_recipe.py
+      symptoms: ["No module named 'megatron.bridge'", "Cannot find Megatron-Bridge scripts/training/run_recipe.py from the installed package or current directory."]
+      cause: MindSpeed-Bridge 的训练入口 `mindspeed_bridge.scripts.training.run_recipe` 委托上游 Megatron-Bridge 的 `run_recipe.py`；未安装 Megatron-Bridge v0.5.0，或启动时不在 Megatron-Bridge 源码根目录且未把其源码目录加入 `PYTHONPATH`
+      fix: 确认已安装 Megatron-Bridge v0.5.0；在 Megatron-Bridge 源码根目录下启动示例脚本（脚本依赖 `${WORKSPACE}/src` 的 `PYTHONPATH` 定位上游脚本），或在其他目录启动前执行 `export PYTHONPATH=/path/to/Megatron-Bridge/src:$PYTHONPATH`
+    - pattern: 专家并行（EP）或并行度配置不合法
+      symptoms: ["专家并行（EP）或并行度配置不合法"]
+      cause: 总卡数、并行配置或全局 batch 不满足约束：`NPUS_PER_NODE × NNODES = TP × PP × DP`，MoE 专家并行 `EP` ≤ 数据并行 `DP`，`GLOBAL_BATCH_SIZE` 能被 `MICRO_BATCH_SIZE × DP` 整除
+      fix: 修改卡数时同步调整 TP/PP/EP，并按上述等式与整除关系核对全局 batch 后重新启动

@@ -1,0 +1,58 @@
+id: compare-hf-and-megatron
+type: tool
+title: compare_hf_and_megatron / compare.py——Hugging Face 与等价 Megatron（Bridge）模型单步输出对比
+summary: "用 MindSpeed-Bridge 的 compare.py 比对 HF 与等价 Megatron（Bridge）模型的单步输出：支持 TP/PP/EP、VL 图片输入、回环导出与 debug hooks；看 cosine≥98%、logits 统计与 top-5 验证转换精度。"
+sources:
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/examples/conversion/compare_hf_and_megatron/README.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb92273be20831bcf7b010dfc3caf019e8（2026-12-28）：功能、参数、指标、注意事项；26.2/26.3 分支同文件一致"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/mindspeed_bridge/examples/conversion/compare_hf_and_megatron/compare.py
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：命令行参数与 SIMILARITY_THRESHOLD = 0.98（compare.py:135-136）"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+  - type: official-doc
+    url: https://gitcode.com/Ascend/MindSpeed-Bridge/blob/master/docs/zh/feature/autoload_installer.md
+    version: "Ascend/MindSpeed-Bridge master commit d0f6fcfb（2026-12-28）：§5 说明 compare.py 自实现 vlm_forward_step、不加载 *_step.py"
+    fetched_at: 2026-12-29
+    verification: cross-checked-source
+
+applies_to:
+  frameworks: [MindSpeed-Bridge]
+  platforms: [A2-910B, A3-910C, A5-950]
+  categories: [precision]
+  versions:
+    mindspeed_bridge: master / 26.2.0_v0.5.0 / 26.3.0_v0.5.0
+
+related_references: [msprobe-checkpoint-compare, mindspeed-bridge-autoload]
+
+status: active
+last_verified: 2026-12-29
+
+content:
+  tool_name: "compare_hf_and_megatron（compare.py）——HF 与 Megatron 模型单步输出对比"
+  invocation: >-
+    在 `mindspeed_bridge/examples/conversion/compare_hf_and_megatron/` 目录运行：
+    `python compare.py --hf_model_path <HF 路径或模型名> --prompt "<文本>"`；
+    VL 模型加 `--model_class <HF 模型类> --image_path <图片路径或 URL>`；
+    多卡用 `torchrun --nproc_per_node=<N> compare.py ... --tp <TP> --pp <PP> --ep <EP> --etp <ETP>`；
+    已有转换后的 Megatron checkpoint 加 `--megatron_model_path <路径>`；
+    回环导出加 `--roundtrip_hf --exported_hf_dir <目录>`；需要逐层前向/反向日志加 `--enable_debug_hooks`。
+    compare.py 自实现 `vlm_forward_step()`，只需启用 MindSpeed adaptor 并通过 AutoBridge 找到模型的
+    bridge/provider，不用 `--step_func`，也不加载 `*_step.py`。
+  commands:
+    text: 'python compare.py --hf_model_path "Qwen/Qwen3-1.7B" --prompt "你好，你好吗？"'
+    vl: 'python compare.py --hf_model_path "Qwen/Qwen2.5-VL-3B-Instruct" --model_class "Qwen2_5_VLForConditionalGeneration" --image_path "demo.jpeg" --prompt "描述这张图片。"'
+    multi_gpu: 'torchrun --nproc_per_node=4 compare.py --hf_model_path "/path/to/model" --prompt "Hello world" --tp 2 --pp 2 --ep 2'
+    megatron_ckpt: 'python compare.py --hf_model_path "Qwen/Qwen3-1.7B" --megatron_model_path "/path/to/megatron/checkpoint" --prompt "Hello world"'
+    roundtrip: 'python compare.py --hf_model_path "Qwen/Qwen3-1.7B" --prompt "Hello world" --roundtrip_hf --exported_hf_dir "/path/to/export/dir"'
+  output_meaning:
+    - "对比指标：Token 预测（两个模型的下一个 token）、Logits 统计（均值、标准差）、Top-5 tokens、余弦相似度（SIMILARITY_THRESHOLD = 0.98，即容差 2%）、绝对差异（logits 最大与平均）、全量输出对比（HF output vs Megatron output 的完整张量统计）"
+    - "启用 --enable_debug_hooks 时生成 JSONL：hf_debug_fwd_log_<world_size>_rank_<rank>.jsonl 与 megatron_debug_component_<i>_fwd_log_<world_size>_rank_<rank>.jsonl，每条含模块名称与类型、输入输出张量的形状与统计信息、权重摘要"
+  pitfalls:
+    - "环境依赖 `pip install torch transformers pandas numpy requests Pillow`；VL 模型还需要 `pip install qwen_vl_utils`"
+    - "VL 模型未指定 `--model_class` 时会警告并回退到 AutoModelForCausalLM；自定义模型运行前需先导入对应 bridge（如 `from mindspeed_bridge.models.qwen_vl.qwen35_vl_bridge import Qwen35VLMoEBridge`）"
+    - "Megatron 可能为提高 GPU kernel 效率填充 vocab_size，对比时会截断到 HF vocab_size"
+    - "支持纯文本 LLM 与视觉语言模型（VL）；多卡支持 TP/PP/EP/ETP；工具按模型名称或配置自动检测 VL"
