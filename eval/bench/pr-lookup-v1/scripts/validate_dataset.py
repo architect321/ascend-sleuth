@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
 """Zero-dependency dataset integrity, anti-leakage, and OOD SHA-256 seal validator.
 
+Error messages never print prompt text: they only name the case id and the leaked reference.
+
 Pure Python 3.11+ standard library only. Designed for standalone execution inside
-ascend-sleuth's external evaluation branch (`eval/pr-lookup-v1/`).
+ascend-sleuth's external evaluation branch (`eval/bench/pr-lookup-v1/`).
 
 Usage:
-    python3 eval/pr-lookup-v1/scripts/validate_dataset.py
-    python3 eval/pr-lookup-v1/scripts/validate_dataset.py --mirrors-dir /path/to/mirrors
-    python3 eval/pr-lookup-v1/scripts/validate_dataset.py --json
+    python3 eval/bench/pr-lookup-v1/scripts/validate_dataset.py
+    python3 eval/bench/pr-lookup-v1/scripts/validate_dataset.py --mirrors-dir /path/to/mirrors
+    python3 eval/bench/pr-lookup-v1/scripts/validate_dataset.py --json
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[4] / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+from eval_bench import pack as _pack, seal, tasks as _tasks  # noqa: E402
+
+runner = _pack.load_sibling("run_pr_lookup_eval", __file__)
 
 VALID_SPLITS = {"dev", "ood"}
 VALID_TRACKS = {
@@ -48,9 +57,8 @@ FORBIDDEN_PATH_RE = re.compile(
 
 
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    h.update(path.read_bytes())
-    return h.hexdigest()
+    """SHA-256 of a file's bytes (shared primitive: scripts/eval_bench/seal.py)."""
+    return seal.sha256_file(path)
 
 
 def norm_pr_ref(repo: str, pr: int | str) -> str:
@@ -163,7 +171,6 @@ def check_git_mirrors(
 def validate_dataset(
     dataset_root: Path,
     *,
-    sealed_ood: bool = True,
     mirrors_dirs: list[Path] | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = []
@@ -176,6 +183,7 @@ def validate_dataset(
     if not isinstance(cases, list) or not cases:
         errors.append("manifest.json: 'cases' must be a non-empty list")
         return {"ok": False, "errors": errors}
+    errors.extend(_tasks.validate_pack_tasks(dataset_root))
 
     # 1. Load blacklist (portable JSON bundled inside dataset_root)
     bl_rel = manifest.get("blacklist_file", "blacklist_inference_v1.json")
@@ -196,6 +204,8 @@ def validate_dataset(
     seen_ids: set[str] = set()
     dev_issues: set[str] = set()
     ood_issues: set[str] = set()
+    dev_origins: set[str] = set()
+    ood_origins: set[str] = set()
     dev_prs: set[str] = set()
     ood_prs: set[str] = set()
     seen_ood_pr_owner: dict[str, str] = {}
@@ -265,7 +275,7 @@ def validate_dataset(
         # Consistency between manifest, case_meta, oracle
         errors.extend(
             f"{cid}: field {field!r} mismatch across manifest/meta/oracle"
-            for field in ("case_id", "split", "track", "domain", "hardware", "asof_cutoff_utc", "target_tags")
+            for field in ("case_id", "split", "track", "domain", "hardware", "asof_cutoff_utc", "target_tags", "origin_key")
             if meta.get(field) != entry.get(field) or oracle.get(field) != entry.get(field)
         )
 
@@ -299,6 +309,18 @@ def validate_dataset(
                 errors.append(f"[LEAK] {cid}: case_meta.json contains oracle key {forbidden_key!r}")
                 leak_errors += 1
 
+        # What the runner actually hands to contestants must not carry answer-category labels.
+        # (`track` such as `T4a_unfixed_neg` and `symptom_type` such as `clean_control` say
+        # what the right answer is.) The on-disk case_meta.json keeps them for stratification;
+        # the runner's sanitized view must drop them.
+        view = runner.sanitize_meta(meta)
+        for label_key in ("track", "symptom_type", *forbidden_keys):
+            if label_key in view:
+                errors.append(f"[LEAK] {cid}: contestant-facing meta view contains {label_key!r}")
+                leak_errors += 1
+        if view.get("case_id") != cid:
+            errors.append(f"{cid}: contestant-facing meta view lost or changed case_id")
+
         # Prompt non-empty & zero sanitization/local-path leaks
         if len(prompt_text.strip()) < 200:
             errors.append(f"{cid}: prompt.md unexpectedly short ({len(prompt_text.strip())} chars)")
@@ -320,9 +342,15 @@ def validate_dataset(
         if src_issue:
             src_norm = src_issue.strip().lower()
             if src_norm in bl_issues:
-                errors.append(f"[BLACKLIST] {cid}: source_issue {src_issue} overlaps eval/inference-v1")
+                errors.append(f"[BLACKLIST] {cid}: source_issue {src_issue} overlaps eval/bench/inference-v1")
                 blacklist_hits += 1
             (dev_issues if split == "dev" else ood_issues).add(src_norm)
+
+        # 来源指纹：没有公开 GitHub 号的样本用它标识来源，跨集重复即查重
+        src_origin = entry.get("origin_key")
+        if src_origin:
+            origin_norm = str(src_origin).strip().lower()
+            (dev_origins if split == "dev" else ood_origins).add(origin_norm)
 
         expected_fixes = oracle.get("expected_fixes", [])
         if status in ("ALREADY_FIXED", "CROSS_REPO_ALREADY_FIXED") and not expected_fixes:
@@ -336,7 +364,7 @@ def validate_dataset(
         for f in expected_fixes:
             ref_norm = norm_pr_ref(f["repo"], f["pr"])
             if ref_norm in bl_prs:
-                errors.append(f"[BLACKLIST] {cid}: expected_fix {ref_norm} overlaps eval/inference-v1")
+                errors.append(f"[BLACKLIST] {cid}: expected_fix {ref_norm} overlaps eval/bench/inference-v1")
                 blacklist_hits += 1
             if split == "dev":
                 dev_prs.add(ref_norm)
@@ -356,7 +384,7 @@ def validate_dataset(
             ):
                 errors.append(f"[TIME] {cid}: post-merge violation for {ref_norm}")
 
-            # Zero PR# / SHA leakage in blind input (never print prompt text if sealed_ood)
+            # Zero PR# / SHA leakage in blind input.
             pr_s = str(f["pr"])
             sha7 = f["sha"][:7]
             if f"#{pr_s}" in prompt_text or f"pull/{pr_s}" in prompt_text or sha7 in prompt_text:
@@ -368,7 +396,7 @@ def validate_dataset(
             uf_norm = parse_pr_ref_str(uf)
             if uf_norm:
                 if uf_norm in bl_prs:
-                    errors.append(f"[BLACKLIST] {cid}: unfixed_future_pr {uf_norm} overlaps eval/inference-v1")
+                    errors.append(f"[BLACKLIST] {cid}: unfixed_future_pr {uf_norm} overlaps eval/bench/inference-v1")
                     blacklist_hits += 1
                 pr_num = uf_norm.split("#")[1]
                 if f"#{pr_num}" in prompt_text or f"pull/{pr_num}" in prompt_text:
@@ -397,10 +425,13 @@ def validate_dataset(
     # 3. Cross-split overlap checks
     shared_issues = dev_issues & ood_issues
     shared_prs = dev_prs & ood_prs
+    shared_origins = dev_origins & ood_origins
     if shared_issues:
         errors.append(f"[OVERLAP] dev & ood share issues: {sorted(shared_issues)}")
     if shared_prs:
         errors.append(f"[OVERLAP] dev & ood share PRs: {sorted(shared_prs)}")
+    if shared_origins:
+        errors.append(f"[OVERLAP] dev & ood share source fingerprints: {sorted(shared_origins)}")
 
     # 4. OOD bundle SHA-256 seal check
     ood_seal = manifest.get("ood_seal", {})
@@ -410,10 +441,7 @@ def validate_dataset(
             f"[SEAL] ood_seal.files mismatch (expected {len(sealed_files)} files, got {len(computed_ood_files)})",
         )
         seal_errors += 1
-    bh = hashlib.sha256()
-    for rel_path in sorted(computed_ood_files):
-        bh.update(f"{rel_path}:{computed_ood_files[rel_path]}\n".encode())
-    computed_bundle = bh.hexdigest()
+    computed_bundle = seal.bundle_sha256(computed_ood_files)
     if computed_bundle != ood_seal.get("ood_bundle_sha256"):
         expected_bundle = ood_seal.get("ood_bundle_sha256")
         errors.append(
@@ -445,7 +473,6 @@ def validate_dataset(
     return {
         "ok": len(errors) == 0,
         "dataset_root": str(dataset_root),
-        "sealed_ood": sealed_ood,
         "counts": {
             "total": len(cases),
             "dev": split_counts["dev"],
@@ -462,7 +489,7 @@ def validate_dataset(
         "seal_errors": seal_errors,
         "leak_errors": leak_errors,
         "blacklist_hits": blacklist_hits,
-        "cross_split_overlaps": len(shared_issues) + len(shared_prs),
+        "cross_split_overlaps": len(shared_issues) + len(shared_prs) + len(shared_origins),
         "mirror_stats": mirror_stats,
         "errors": errors,
     }
@@ -470,7 +497,7 @@ def validate_dataset(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate eval/pr-lookup-v1 (PR-Bench v1.0) dataset integrity & OOD SHA-256 seal.",
+        description="Validate eval/bench/pr-lookup-v1 (PR-Bench v1.0) dataset integrity & OOD SHA-256 seal.",
     )
     parser.add_argument(
         "--dataset-root",
@@ -489,11 +516,6 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
-        "--unsealed-ood",
-        action="store_true",
-        help="Disable sealed-OOD output guard (default keeps OOD prompts strictly sealed).",
-    )
-    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit full validation report as JSON.",
@@ -502,7 +524,6 @@ def main(argv: list[str] | None = None) -> int:
 
     res = validate_dataset(
         args.dataset_root.resolve(),
-        sealed_ood=not args.unsealed_ood,
         mirrors_dirs=[p.resolve() for p in args.mirrors_dir] if args.mirrors_dir else None,
     )
 

@@ -11,11 +11,41 @@ PR body 正文从首个 "## " 区块开始。
 
 <!-- 写明三件事，一行一件事：这条知识从哪来（哪次诊断 / 反馈 / 外部对话）→ 不收会怎样（同类问题会被重新诊断一遍）→ 收进来之后覆盖到哪一类症状。
      写完整、工程师能直接读懂的句子，给具体事实或数字；不用比喻与自造缩写，也不写自我评价（如「已如实标注」）。
-     这三件事开工时先写进本次任务记录（目录用 `python3 scripts/shared_dir.py proposals-tasks` 取，运行时件不进 git），PR 时原样复制过来；收尾现编的会写成过程叙述。 -->
+-->
 
 - 触发：
 - 不做的代价：
 - 做完的变化：
+
+## 审阅导读
+
+<!-- 评审第一屏先读这一节，写四件事，一行一件事：
+     ① 重点审哪 1–2 个文件；哪些是纯测试或机械搬运，点名即可；
+     ② 改前 / 改后怎么对照：行为或命令变化用三列短表（改动 / 改前 / 改后），
+        性能或成本用同一条件下的数字表，界面改动贴前后截图，纯内部重构第一行写明「外部行为与输出零变化」；
+     ③ 明确列出这次没改什么：没碰的 namespace、expected、compat、common/ 权威记录直接写明，评审不用猜；
+     ④ 隐式取舍与回退：这次默认了什么、付出什么代价，出问题 revert 本 PR 能否恢复。
+     测试结果第一屏只写一行；超过 15 行的验证输出放进 <details> 折叠；不逐文件复述 diff。 -->
+
+- 重点审：
+- 改前 / 改后：
+- 未改：
+- 取舍与回退：
+- 测试：
+
+## 审核简报
+
+<!-- 只列本次实际新增或修改的案例。用 scripts/groom_brief.py 按提交差异生成，核对脱敏后填写。无本地评估的手工修改按同样格式填写，不虚构比对结果。 -->
+
+### 逐项推荐
+
+- <最终案例编号> · <推荐如何处理，涉及已有案例时写明编号>。<一句可核实的理由>（如有改判，写明最终选择及目标）
+
+### 待评审的疑点
+
+- <案例编号> · <哪里不确定，依据是什么>。<另一种结论会改变什么>。<请评审判断的具体问题>
+
+<!-- 仅列仍有疑点的案例。没有疑点写「无」。仅提交复盘时两项均写「无」。 -->
 
 ## 初筛结论
 
@@ -24,15 +54,6 @@ PR body 正文从首个 "## " 区块开始。
 - 分类：new_pattern / variant_of:\<case-id\> / covered_by:\<case-id\>
 - 证据：
 - 建议处置：升格 Tier 2 / 并入已有 case（扩 compat）/ 仅 postmortem 转正
-
-## Groom 评估
-
-<!-- 供机器读取的来源记录。由 groom 产出：把 `python3 scripts/groom_record.py --pr-marker --draft-key <key>` 的输出原样贴在下面。
-     不要手改 assessed_commit / candidate_case / human_decision；合入前核对与 CI 读这段注释。 -->
-
-```text
-（粘贴 groom-assessment 注释）
-```
 
 ## Agent 预核意见
 
@@ -60,12 +81,12 @@ PR body 正文从首个 "## " 区块开始。
 
 ## 完整性
 
-<!-- 机器校验：生成文件不随本 PR 提交（CI 先生成再检查 `build_index.py --check`，索引由主干 job 重建）；
-     postmortem 放在 `postmortems/YYYY-QN/`（covered 也转正，不丢弃）；
+<!-- 自动生成文件由 CI 校验，不随本 PR 提交；
+     如提交复盘，放在 `postmortems/YYYY-QN/`；
      新 case 照 `examples/sample-case.yaml` 模板，category 形态不要混用。 -->
 
-- [ ] 自动生成的文件不随本 PR 提交：CI 先生成再检查（`build_index.py --check`），索引由主干 job 重建
-- [ ] postmortem 落位 `postmortems/YYYY-QN/`（covered 也转正，不是丢弃）
+- 自动生成文件由 CI 校验（先重建再检查），不随本 PR 提交
+- [ ] 如提交复盘，放在 `postmortems/YYYY-QN/`
 - [ ] 新 case 照 `examples/sample-case.yaml` 模板，category 形态未混用
 
 ## 高风险检查
